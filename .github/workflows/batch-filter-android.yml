@@ -28,6 +28,7 @@ jobs:
         run: |
           mkdir -p "$GITHUB_WORKSPACE/.build"
           flutter create --platforms=android --project-name batch_filter_studio "$GITHUB_WORKSPACE/.build/batch-filter-studio"
+          sed -i "s/minSdk = flutter.minSdkVersion/minSdk = 24/" "$GITHUB_WORKSPACE/.build/batch-filter-studio/android/app/build.gradle.kts"
           cp pubspec.yaml "$GITHUB_WORKSPACE/.build/batch-filter-studio/pubspec.yaml"
           mkdir -p "$GITHUB_WORKSPACE/.build/batch-filter-studio/lib"
           cp lib/main.dart "$GITHUB_WORKSPACE/.build/batch-filter-studio/lib/main.dart"
