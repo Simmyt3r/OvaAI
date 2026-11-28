@@ -54,3 +54,22 @@ Edited copies are decoded and re-encoded on-device. This can discard some embedd
 ## Current validation status
 
 The source has been committed to OvaAI. An APK has not yet been compiled or device-tested in this workspace; use the GitHub Actions build to validate it on the hosted Android toolchain.
+
+
+## Windows build without GitHub Actions
+
+Install the Flutter SDK and Android Studio, then ensure `flutter` is available in PowerShell and run:
+
+```powershell
+flutter doctor --android-licenses
+Set-ExecutionPolicy -Scope Process Bypass
+.\build-apk-windows.ps1
+```
+
+The script creates a separate Android build folder, resolves dependencies, runs `flutter analyze`, builds the release APK, and copies it to `dist/BatchFilter-Studio.apk`.
+
+Official setup guides:
+- Flutter SDK: https://docs.flutter.dev/install
+- Android toolchain: https://docs.flutter.dev/platform-integration/android/setup
+
+This local route does not require GitHub Actions or a GitHub browser sign-in. It does require internet access on the first build to download packages and Android build dependencies.
