@@ -62,7 +62,7 @@ The APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`.
 - **Gallery:** `@capacitor-community/media` creates/uses the app's own Gallery album and saves the edited copies there.
 - **ZIP sharing:** the archive is assembled locally and passed to the native Android share sheet.
 - **Large batches:** processing is sequential rather than parallel. Very large batches of high-resolution photos can still require substantial free storage and device memory; keep the app open until processing and export finish.
-- **Formats:** common JPEG, PNG, and WebP images are supported when the Android WebView can decode them. Animated GIFs are treated as still images; animation is not preserved.
+- **Formats:** common JPEG, PNG, and WebP images are supported when the Android WebView can decode them. When you apply a filter to an animated GIF, only its displayed frame is processed. Original (or 0% strength) keeps the original file unchanged.
 - **Metadata:** filtered images are re-encoded from the image pixels, so some embedded source metadata may not be retained. Choosing Original (or setting strength to 0%) copies the original file bytes. This app does not remove visible marks embedded in pixels or control external platform AI labels.
 - **No watermark:** BatchFilter Studio does not stamp its own logo or text onto exported pictures.
 
