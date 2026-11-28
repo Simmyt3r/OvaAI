@@ -354,7 +354,7 @@ async function saveToGallery() {
       let failed = 0;
       for (let index = 0; index < ready.length; index += 1) {
         const result = ready[index].result;
-        const baseName = result.name.replace(/\\.[^.]+$/, '');
+        const baseName = cleanBaseName(result.name);
         try {
           await Media.savePhoto({
             path: result.uri,
