@@ -1,0 +1,45 @@
+name: Build BatchFilter Studio Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "apps/batch-filter-studio/**"
+      - ".github/workflows/batch-filter-android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate Android project wrapper and build APK
+        working-directory: apps/batch-filter-studio
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.build"
+          flutter create --platforms=android --project-name batch_filter_studio "$GITHUB_WORKSPACE/.build/batch-filter-studio"
+          cp pubspec.yaml "$GITHUB_WORKSPACE/.build/batch-filter-studio/pubspec.yaml"
+          mkdir -p "$GITHUB_WORKSPACE/.build/batch-filter-studio/lib"
+          cp lib/main.dart "$GITHUB_WORKSPACE/.build/batch-filter-studio/lib/main.dart"
+          rm -rf "$GITHUB_WORKSPACE/.build/batch-filter-studio/test"
+          cd "$GITHUB_WORKSPACE/.build/batch-filter-studio"
+          flutter pub get
+          flutter analyze
+          flutter build apk --release
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-filter-studio-android
+          path: .build/batch-filter-studio/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
