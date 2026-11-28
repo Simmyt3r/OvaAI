@@ -1,0 +1,9 @@
+{
+  "appId": "com.silabs.ovaai.batchfilter",
+  "appName": "BatchFilter Studio",
+  "webDir": "dist",
+  "backgroundColor": "#0b100d",
+  "android": {
+    "allowMixedContent": false
+  }
+}
