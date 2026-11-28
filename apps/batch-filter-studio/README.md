@@ -1,34 +1,56 @@
 # BatchFilter Studio
 
-An offline-first Flutter app for applying a consistent photographic look to a large batch of images.
+An offline-first Flutter photo editor inside OvaAI. It applies one consistent photographic look to batches of images, including batches larger than ten pictures.
 
 ## Features
-- Select 10 or more photographs in one batch (and add more later).
-- Apply consistent Warm, Cool, Mono, Vintage, Vivid, Bright, or Original presets.
-- Adjust filter strength.
-- Process full-resolution files sequentially on-device.
-- Save edited copies to the device gallery.
-- Export all completed images as one ZIP archive.
+
+- Select multiple photos at once and add more to the same batch.
+- Apply Original, Warm, Cool, Mono, Vintage, Vivid, or Bright presets.
+- Adjust filter intensity before processing.
+- Process one full-resolution image at a time in a background isolate to limit peak memory use.
+- Preview the edited batch in a thumbnail grid.
+- Save completed images to a device gallery album.
+- Export all completed images together as a ZIP archive.
 - No sign-in, server, or photo upload is required.
 
-## Photo editing and provenance
-This app is intended for editing photographs the user owns or is authorized to modify. AI-assisted denoising, cleanup, sharpening, and retouching do not by themselves make a photograph wholly AI-generated.
+## Project layout
 
-The export pipeline re-encodes edited copies. Some embedded metadata may not be preserved. This app does not promise to control AI labels applied independently by social platforms. Visible logos, signatures, and watermarks that are part of the image pixels are not removed by the filter pipeline.
+```text
+apps/batch-filter-studio/
+├── lib/main.dart
+├── pubspec.yaml
+├── .gitignore
+└── README.md
+```
 
-## Project status
-Starter source is being added. The Android APK has not yet been compiled or device-tested.
+## Build an Android APK
 
-## Build
-Install Flutter and Android SDK, then run:
+The folder contains the Flutter app source and package configuration. Generate a separate Android project wrapper, then copy the source into it:
 
 ```bash
+cd apps/batch-filter-studio
+flutter create --platforms=android --project-name batch_filter_studio ../batch-filter-studio-android
+cp pubspec.yaml ../batch-filter-studio-android/pubspec.yaml
+cp -r lib ../batch-filter-studio-android/lib
+cd ../batch-filter-studio-android
 flutter pub get
 flutter run
 ```
 
-For a release APK:
+Build a release APK:
 
 ```bash
 flutter build apk --release
 ```
+
+The GitHub Actions workflow generates the Android wrapper and builds the APK automatically when these app files change. The APK is published as a workflow artifact.
+
+## Editing and export notes
+
+BatchFilter Studio is intended for personal editing of photographs you own or are authorized to modify. AI-assisted denoising, cleanup, sharpening, or retouching does not by itself make a photograph wholly AI-generated.
+
+Edited copies are decoded and re-encoded on-device. This can discard some embedded source metadata. It does not guarantee that a social platform will suppress an AI label: platforms may apply their own analysis or labeling rules. This filter-only app does not erase visible logos, signatures, or marks that are part of the image pixels.
+
+## Current validation status
+
+The source has been committed to OvaAI. An APK has not yet been compiled or device-tested in this workspace; use the GitHub Actions build to validate it on the hosted Android toolchain.
