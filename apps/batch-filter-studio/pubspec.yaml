@@ -1,0 +1,27 @@
+name: batch_filter_studio
+description: Offline-first batch photo editor for OvaAI.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.11.0 <4.0.0"
+  flutter: ">=3.41.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  image_picker: ^1.2.4
+  image: ^4.13.1
+  archive: ^4.7.1
+  path_provider: ^2.1.6
+  share_plus: ^13.3.1
+  cross_file: ^0.4.0
+  gal: ^3.0.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
