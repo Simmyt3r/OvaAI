@@ -1,4 +1,4 @@
-name: Build BatchFilter Studio Android APK
+name: Build BatchFilter Studio Android APK # dependency compatibility update
 
 on:
   workflow_dispatch:
