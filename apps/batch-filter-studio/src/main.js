@@ -85,6 +85,8 @@ function updateUi() {
   clearButton.disabled = isBusy || total === 0;
   addPhotosButton.disabled = isBusy;
   photoInput.disabled = isBusy;
+  $('#strength-range').disabled = isBusy;
+  document.querySelectorAll('.filter-chip').forEach((chip) => { chip.disabled = isBusy; });
   applyButton.disabled = isBusy || total === 0;
   applyLabel.textContent = (ready === total && total > 0 ? 'Reapply ' : 'Apply ') + activeFilter + ' to ' + total + ' photos';
   exportPanel.hidden = ready === 0;
@@ -200,6 +202,12 @@ function getOutputExtension(mime) {
   return 'jpg';
 }
 
+function getOriginalExtension(file) {
+  const match = file.name.match(/\.([^.]+)$/);
+  if (match) return match[1].toLowerCase();
+  return (file.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+}
+
 function cleanBaseName(filename) {
   return filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 60) || 'photo';
 }
@@ -282,7 +290,8 @@ async function processBatch() {
       try {
         setBusy(true, 'Editing photo ' + (index + 1) + ' of ' + selectedPhotos.length);
         const blob = await filteredBlob(photo.file, activeFilter, strength);
-        const extension = getOutputExtension(blob.type);
+        const unchanged = activeFilter === 'Original' || strength <= 0;
+        const extension = unchanged ? getOriginalExtension(photo.file) : getOutputExtension(blob.type);
         const filename = String(index + 1).padStart(3, '0') + '_' + cleanBaseName(photo.name) + '_' + activeFilter.toLowerCase() + '.' + extension;
         photo.result = await persistResult(blob, filename);
         photo.error = '';
@@ -342,18 +351,24 @@ async function saveToGallery() {
     if (nativeApp) {
       const albumIdentifier = await getGalleryAlbumIdentifier();
       let saved = 0;
+      let failed = 0;
       for (let index = 0; index < ready.length; index += 1) {
         const result = ready[index].result;
-        const baseName = result.name.replace(/\.[^.]+$/, '');
-        await Media.savePhoto({
-          path: result.uri,
-          albumIdentifier,
-          fileName: baseName
-        });
-        saved += 1;
-        updateProgress(index + 1, ready.length, 'Saving to Gallery', saved + ' of ' + ready.length + ' saved.');
+        const baseName = result.name.replace(/\\.[^.]+$/, '');
+        try {
+          await Media.savePhoto({
+            path: result.uri,
+            albumIdentifier,
+            fileName: baseName
+          });
+          saved += 1;
+        } catch (_) {
+          failed += 1;
+        }
+        updateProgress(index + 1, ready.length, 'Saving to Gallery', saved + ' saved' + (failed ? ', ' + failed + ' failed' : '') + '.');
       }
-      showToast(saved + ' photo(s) saved to your Gallery.');
+      if (failed) showToast(saved + ' saved; ' + failed + ' could not be saved.');
+      else showToast(saved + ' photo(s) saved to your Gallery.');
     } else {
       ready.forEach((photo) => downloadInBrowser(photo.result.blob, photo.result.name));
       showToast(ready.length + ' photo(s) downloaded.');
