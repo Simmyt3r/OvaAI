@@ -37,15 +37,16 @@ data class ProgressState(
     val title: String = "",
     val done: Int = 0,
     val total: Int = 0,
-    val detail: String = ""
+    val detail: String = "",
+    val cancellable: Boolean = false
 )
 
 data class BatchUiState(
     val photos: List<BatchPhoto> = emptyList(),
     val activeFilter: FilterPreset = FilterPreset.Warm,
     val strength: Float = 0.72f,
+    val fullResolution: Boolean = false,
     val isBusy: Boolean = false,
-    val busyLabel: String = "",
     val progress: ProgressState = ProgressState(),
     val toastMessage: String? = null
 ) {

@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -19,27 +20,33 @@ import com.example.model.EditedPhotoResult
 import com.example.model.FilterPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class PhotoFilterEngine(private val context: Context) {
 
-    fun inspectPhotoMetadata(uri: Uri): Pair<String, String> {
+    suspend fun inspectPhotoMetadata(uri: Uri): Pair<String, String> = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val mimeType = resolver.getType(uri)?.lowercase() ?: "image/jpeg"
         var displayName = "photo"
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) {
-                    cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                    }
                 }
             }
+        } catch (_: Throwable) {
+            // Fall back to default photo name if provider blocks metadata query
         }
-        return displayName to mimeType
+        displayName to mimeType
     }
 
     suspend fun processPhoto(
@@ -47,103 +54,184 @@ class PhotoFilterEngine(private val context: Context) {
         index: Int,
         filter: FilterPreset,
         strength: Float,
+        fullResolution: Boolean,
         outputDir: File
-    ): EditedPhotoResult = withContext(Dispatchers.IO) {
-        if (!outputDir.exists()) outputDir.mkdirs()
+    ): EditedPhotoResult = withTimeout(PER_PHOTO_TIMEOUT_MS) {
+        withContext(Dispatchers.IO) {
+            if (!outputDir.exists()) outputDir.mkdirs()
 
-        val unchanged = filter == FilterPreset.Original || strength <= 0f
-        val prefix = (index + 1).toString().padStart(3, '0')
-        val cleanBase = cleanBaseName(photo.displayName)
+            val unchanged = filter == FilterPreset.Original || strength <= 0f
+            val prefix = (index + 1).toString().padStart(3, '0')
+            val cleanBase = cleanBaseName(photo.displayName)
 
-        if (unchanged) {
-            val ext = getOriginalExtension(photo.displayName, photo.mimeType)
-            val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
-            val outFile = File(outputDir, fileName)
-            copyOriginalBytes(context.contentResolver, photo.sourceUri, outFile)
-            return@withContext EditedPhotoResult(
-                file = outFile,
-                fileName = fileName,
-                mimeType = photo.mimeType,
-                cacheBust = System.currentTimeMillis()
-            )
-        }
-
-        val targetMime = preferredOutputMime(photo.mimeType)
-        val ext = getOutputExtension(targetMime)
-        val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
-        val outFile = File(outputDir, fileName)
-
-        val srcBitmap = decodeFullResolutionBitmap(photo.sourceUri)
-        var outBitmap: Bitmap? = null
-        try {
-            outBitmap = Bitmap.createBitmap(
-                srcBitmap.width.coerceAtLeast(1),
-                srcBitmap.height.coerceAtLeast(1),
-                Bitmap.Config.ARGB_8888
-            )
-            val canvas = Canvas(outBitmap)
-            canvas.drawBitmap(srcBitmap, 0f, 0f, null)
-
-            val colorMatrix = buildFilterMatrix(filter)
-            val filterPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(colorMatrix)
-                alpha = (strength.coerceIn(0f, 1f) * 255f).roundToInt()
-            }
-            canvas.drawBitmap(srcBitmap, 0f, 0f, filterPaint)
-
-            FileOutputStream(outFile).use { fos ->
-                val format = when (targetMime) {
-                    "image/png" -> Bitmap.CompressFormat.PNG
-                    "image/webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        Bitmap.CompressFormat.WEBP_LOSSY
-                    } else {
-                        @Suppress("DEPRECATION")
-                        Bitmap.CompressFormat.WEBP
-                    }
-                    else -> Bitmap.CompressFormat.JPEG
+            if (unchanged) {
+                val ext = getOriginalExtension(photo.displayName, photo.mimeType)
+                val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
+                val outFile = File(outputDir, fileName)
+                try {
+                    copyOriginalBytes(context.contentResolver, photo.sourceUri, outFile)
+                } catch (t: Throwable) {
+                    outFile.delete()
+                    throw t
                 }
-                val quality = if (format == Bitmap.CompressFormat.PNG) 100 else 94
-                val ok = outBitmap.compress(format, quality, fos)
-                if (!ok) throw IllegalStateException("Could not encode processed image.")
+                return@withContext EditedPhotoResult(
+                    file = outFile,
+                    fileName = fileName,
+                    mimeType = photo.mimeType,
+                    cacheBust = System.currentTimeMillis()
+                )
             }
 
-            EditedPhotoResult(
-                file = outFile,
-                fileName = fileName,
-                mimeType = targetMime,
-                cacheBust = System.currentTimeMillis()
-            )
-        } finally {
-            srcBitmap.recycle()
-            outBitmap?.recycle()
+            val maxEdge = if (fullResolution) Int.MAX_VALUE else FAST_HIGH_RES_MAX_EDGE
+            val srcBitmap = decodeBitmapCapped(photo.sourceUri, maxEdge)
+            var outBitmap: Bitmap? = null
+            var outFile: File? = null
+
+            try {
+                val targetMime = preferredOutputMime(
+                    inputMime = photo.mimeType,
+                    hasAlpha = srcBitmap.hasAlpha()
+                )
+                val ext = getOutputExtension(targetMime)
+                val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
+                outFile = File(outputDir, fileName)
+
+                outBitmap = Bitmap.createBitmap(
+                    srcBitmap.width.coerceAtLeast(1),
+                    srcBitmap.height.coerceAtLeast(1),
+                    Bitmap.Config.ARGB_8888
+                )
+
+                val blendedMatrix = buildBlendedFilterMatrix(filter, strength)
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                    colorFilter = ColorMatrixColorFilter(blendedMatrix)
+                }
+                val canvas = Canvas(outBitmap)
+                canvas.drawBitmap(srcBitmap, 0f, 0f, paint)
+
+                FileOutputStream(outFile).use { fos ->
+                    val format = when (targetMime) {
+                        "image/png" -> Bitmap.CompressFormat.PNG
+                        "image/webp" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            Bitmap.CompressFormat.WEBP_LOSSY
+                        } else {
+                            @Suppress("DEPRECATION")
+                            Bitmap.CompressFormat.WEBP
+                        }
+                        else -> Bitmap.CompressFormat.JPEG
+                    }
+                    val quality = if (format == Bitmap.CompressFormat.PNG) 100 else 94
+                    val ok = outBitmap.compress(format, quality, fos)
+                    if (!ok) throw IllegalStateException("Could not encode processed image.")
+                }
+
+                EditedPhotoResult(
+                    file = outFile,
+                    fileName = fileName,
+                    mimeType = targetMime,
+                    cacheBust = System.currentTimeMillis()
+                )
+            } catch (t: Throwable) {
+                outFile?.delete()
+                throw t
+            } finally {
+                srcBitmap.recycle()
+                outBitmap?.recycle()
+            }
         }
     }
 
-    private fun decodeFullResolutionBitmap(uri: Uri): Bitmap {
+    private fun decodeBitmapCapped(uri: Uri, maxEdge: Int): Bitmap {
         val resolver = context.contentResolver
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(resolver, uri)
-            return ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                decoder.isMutableRequired = false
+            try {
+                val source = ImageDecoder.createSource(resolver, uri)
+                return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                    decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                    decoder.isMutableRequired = false
+
+                    val srcWidth = info.size.width
+                    val srcHeight = info.size.height
+                    val longest = max(srcWidth, srcHeight)
+                    if (maxEdge < Int.MAX_VALUE && longest > maxEdge && srcWidth > 0 && srcHeight > 0) {
+                        val scale = maxEdge.toFloat() / longest.toFloat()
+                        val targetW = (srcWidth * scale).roundToInt().coerceAtLeast(1)
+                        val targetH = (srcHeight * scale).roundToInt().coerceAtLeast(1)
+                        decoder.setTargetSize(targetW, targetH)
+                    }
+                }
+            } catch (_: Throwable) {
+                // Fall back to stream-based BitmapFactory decode if provider source is non-seekable
             }
         }
 
-        val options = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        return decodeWithBitmapFactory(resolver, uri, maxEdge)
+    }
+
+    private fun decodeWithBitmapFactory(
+        resolver: ContentResolver,
+        uri: Uri,
+        maxEdge: Int
+    ): Bitmap {
+        val boundsOpts = BitmapFactory.Options().apply {
+            inJustDecodeBounds = true
         }
-        val raw = resolver.openInputStream(uri)?.use { input ->
-            BitmapFactory.decodeStream(input, null, options)
+        resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, boundsOpts)
+        } ?: throw IllegalStateException("Could not open photo stream.")
+
+        val sampleSize = calculateInSampleSize(
+            width = boundsOpts.outWidth,
+            height = boundsOpts.outHeight,
+            maxEdge = maxEdge
+        )
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
+            }
+        }
+        val decoded = resolver.openInputStream(uri)?.use { input ->
+            BitmapFactory.decodeStream(input, null, decodeOpts)
         } ?: throw IllegalStateException("Could not decode image.")
 
-        val orientation = resolver.openInputStream(uri)?.use { input ->
-            ExifInterface(input).getAttributeInt(
-                ExifInterface.TAG_ORIENTATION,
-                ExifInterface.ORIENTATION_NORMAL
-            )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        val orientation = try {
+            resolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        } catch (_: Throwable) {
+            ExifInterface.ORIENTATION_NORMAL
+        }
 
-        return applyExifOrientation(raw, orientation)
+        val oriented = applyExifOrientation(decoded, orientation)
+        val longest = max(oriented.width, oriented.height)
+        if (maxEdge < Int.MAX_VALUE && longest > maxEdge) {
+            val scale = maxEdge.toFloat() / longest.toFloat()
+            val targetW = (oriented.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (oriented.height * scale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+            if (scaled !== oriented) oriented.recycle()
+            return scaled
+        }
+        return oriented
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxEdge: Int): Int {
+        if (maxEdge == Int.MAX_VALUE || width <= 0 || height <= 0) return 1
+        var sampleSize = 1
+        var longest = max(width, height)
+        while (longest / 2 >= maxEdge) {
+            sampleSize *= 2
+            longest /= 2
+        }
+        return sampleSize
     }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
@@ -170,6 +258,9 @@ class PhotoFilterEngine(private val context: Context) {
     }
 
     companion object {
+        const val FAST_HIGH_RES_MAX_EDGE = 2560
+        private const val PER_PHOTO_TIMEOUT_MS = 30_000L
+
         fun cleanBaseName(filename: String): String {
             val withoutExt = filename.replace(Regex("\\.[^.]+$"), "")
             val sanitized = withoutExt.replace(Regex("[^a-zA-Z0-9_-]+"), "_")
@@ -190,10 +281,24 @@ class PhotoFilterEngine(private val context: Context) {
             return (mime.substringAfter('/', "jpg")).replace("jpeg", "jpg")
         }
 
-        private fun preferredOutputMime(inputMime: String): String = when (inputMime) {
-            "image/png" -> "image/png"
+        private fun preferredOutputMime(inputMime: String, hasAlpha: Boolean): String = when (inputMime) {
+            "image/png" -> if (hasAlpha) "image/png" else "image/jpeg"
             "image/webp" -> "image/webp"
             else -> "image/jpeg"
+        }
+
+        fun buildBlendedFilterMatrix(preset: FilterPreset, strength: Float): ColorMatrix {
+            val amount = strength.coerceIn(0f, 1f)
+            if (preset == FilterPreset.Original || amount <= 0f) return ColorMatrix()
+
+            val target = buildFilterMatrix(preset).array
+            val identity = ColorMatrix().array
+            val blended = FloatArray(20)
+            val inv = 1f - amount
+            for (i in 0 until 20) {
+                blended[i] = identity[i] * inv + target[i] * amount
+            }
+            return ColorMatrix(blended)
         }
 
         fun buildFilterMatrix(preset: FilterPreset): ColorMatrix {

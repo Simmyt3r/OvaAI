@@ -37,20 +37,21 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -559,10 +560,12 @@ fun BatchPhotoCard(
 fun FilterPresetSection(
     activeFilter: FilterPreset,
     strength: Float,
+    fullResolution: Boolean,
     columns: Int,
     enabled: Boolean,
     onSelectFilter: (FilterPreset) -> Unit,
-    onStrengthChange: (Float) -> Unit
+    onStrengthChange: (Float) -> Unit,
+    onFullResolutionChange: (Boolean) -> Unit
 ) {
     StudioPanelCard {
         SectionHeader(
@@ -642,6 +645,52 @@ fun FilterPresetSection(
                 .fillMaxWidth()
                 .testTag("strength_slider")
         )
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF111812))
+                .border(1.dp, StudioColors.BorderLine, RoundedCornerShape(12.dp))
+                .clickable(enabled = enabled) { onFullResolutionChange(!fullResolution) }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.output_quality_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                    color = StudioColors.TextPrimary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = if (fullResolution) {
+                        stringResource(R.string.output_quality_full_subtitle)
+                    } else {
+                        stringResource(R.string.output_quality_fast_subtitle)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioColors.TextMuted
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Switch(
+                checked = fullResolution,
+                onCheckedChange = onFullResolutionChange,
+                enabled = enabled,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = StudioColors.AccentOn,
+                    checkedTrackColor = StudioColors.Accent,
+                    uncheckedThumbColor = StudioColors.TextSoft,
+                    uncheckedTrackColor = StudioColors.CountPillBg,
+                    uncheckedBorderColor = StudioColors.BorderLine
+                ),
+                modifier = Modifier.testTag("full_resolution_switch")
+            )
+        }
     }
 }
 
@@ -691,7 +740,11 @@ private fun FilterChipCard(
 }
 
 @Composable
-fun ProgressPanelCard(progress: ProgressState) {
+fun ProgressPanelCard(
+    progress: ProgressState,
+    isBusy: Boolean,
+    onCancel: () -> Unit
+) {
     val targetFraction = if (progress.total > 0) {
         (progress.done.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
     } else {
@@ -711,8 +764,10 @@ fun ProgressPanelCard(progress: ProgressState) {
             Text(
                 text = progress.title,
                 style = MaterialTheme.typography.titleSmall,
-                color = StudioColors.TextPrimary
+                color = StudioColors.TextPrimary,
+                modifier = Modifier.weight(1f)
             )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = "${progress.done} / ${progress.total}",
                 style = MaterialTheme.typography.labelMedium,
@@ -744,11 +799,40 @@ fun ProgressPanelCard(progress: ProgressState) {
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        Text(
-            text = progress.detail.ifBlank { stringResource(R.string.progress_default_detail) },
-            style = MaterialTheme.typography.bodySmall,
-            color = StudioColors.TextMuted
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = progress.detail.ifBlank { stringResource(R.string.progress_default_detail) },
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioColors.TextMuted,
+                modifier = Modifier.weight(1f)
+            )
+
+            if (isBusy && progress.cancellable) {
+                Spacer(modifier = Modifier.width(12.dp))
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = StudioColors.SkippedBg.copy(alpha = 0.1f),
+                        contentColor = StudioColors.SkippedBg
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("cancel_processing_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.cancel_processing),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -945,56 +1029,6 @@ fun StudioToastBanner(
                 color = StudioColors.ToastText,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
             )
-        }
-    }
-}
-
-@Composable
-fun StudioBusyOverlay(
-    visible: Boolean,
-    label: String
-) {
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(StudioColors.Scrim)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Surface(
-                shape = RoundedCornerShape(15.dp),
-                color = StudioColors.PanelElevated,
-                border = BorderStroke(1.dp, StudioColors.BorderLine),
-                shadowElevation = 16.dp,
-                modifier = Modifier.padding(24.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 17.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = StudioColors.Accent,
-                        trackColor = StudioColors.Accent.copy(alpha = 0.22f),
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = label.ifBlank { "Working…" },
-                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
-                        color = StudioColors.TextPrimary
-                    )
-                }
-            }
         }
     }
 }

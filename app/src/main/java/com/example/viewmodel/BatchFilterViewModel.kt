@@ -10,8 +10,11 @@ import com.example.model.FilterPreset
 import com.example.model.ProgressState
 import com.example.processing.BatchExportManager
 import com.example.processing.PhotoFilterEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -38,7 +42,14 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
     private val _shareZipEvents = MutableSharedFlow<Uri>(extraBufferCapacity = 1)
     val shareZipEvents: SharedFlow<Uri> = _shareZipEvents.asSharedFlow()
 
+    private val _scrollToProgressEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val scrollToProgressEvents: SharedFlow<Unit> = _scrollToProgressEvents.asSharedFlow()
+
+    private val _scrollToExportEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val scrollToExportEvents: SharedFlow<Unit> = _scrollToExportEvents.asSharedFlow()
+
     private var toastJob: Job? = null
+    private var activeWorkJob: Job? = null
 
     fun addPhotos(uris: List<Uri>) {
         if (uris.isEmpty() || _uiState.value.isBusy) return
@@ -80,21 +91,27 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
 
     fun removePhoto(photoId: String) {
         if (_uiState.value.isBusy) return
+        val targetFile = _uiState.value.photos.find { it.id == photoId }?.editedResult?.file
         _uiState.update { state ->
-            val target = state.photos.find { it.id == photoId }
-            target?.editedResult?.file?.delete()
             state.copy(photos = state.photos.filterNot { it.id == photoId })
+        }
+        if (targetFile != null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                targetFile.delete()
+            }
         }
     }
 
     fun clearBatch() {
         if (_uiState.value.isBusy || _uiState.value.photos.isEmpty()) return
-        deleteSessionFiles()
         _uiState.update { state ->
             state.copy(
                 photos = emptyList(),
                 progress = ProgressState(visible = false)
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            deleteSessionFiles()
         }
         showToast("Batch cleared.")
     }
@@ -114,6 +131,21 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(strength = clamped) }
     }
 
+    fun toggleFullResolution(enabled: Boolean) {
+        if (_uiState.value.isBusy || _uiState.value.fullResolution == enabled) return
+        if (_uiState.value.photos.any { it.editedResult != null || it.errorMessage != null }) {
+            clearAllEditedResults()
+        }
+        _uiState.update { it.copy(fullResolution = enabled) }
+    }
+
+    fun cancelActiveWork() {
+        val job = activeWorkJob ?: return
+        if (job.isActive) {
+            job.cancel(CancellationException("Cancelled by user"))
+        }
+    }
+
     fun applyBatch() {
         val snapshot = _uiState.value
         if (snapshot.isBusy || snapshot.photos.isEmpty()) return
@@ -122,33 +154,49 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
         val total = snapshot.photos.size
         val filter = snapshot.activeFilter
         val strength = snapshot.strength
+        val fullResolution = snapshot.fullResolution
 
-        viewModelScope.launch {
+        activeWorkJob?.cancel()
+        activeWorkJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = "Preparing photo batch…",
                     progress = ProgressState(
                         visible = true,
-                        title = "Applying ${filter.label}",
+                        title = "Applying ${filter.label} (1 / $total)",
                         done = 0,
                         total = total,
-                        detail = "Working locally on your phone. Keep the app open until the batch finishes."
+                        detail = if (fullResolution) {
+                            "Full-resolution mode · processing one photo at a time."
+                        } else {
+                            "Fast high-res mode (up to 2560px) · processing locally."
+                        },
+                        cancellable = true
                     )
                 )
             }
+            _scrollToProgressEvents.tryEmit(Unit)
 
             var completed = 0
             var skipped = 0
 
             try {
-                if (!sessionCacheDir.exists()) sessionCacheDir.mkdirs()
+                withContext(Dispatchers.IO) {
+                    if (!sessionCacheDir.exists()) sessionCacheDir.mkdirs()
+                }
 
                 val currentPhotos = _uiState.value.photos.toMutableList()
                 for (index in currentPhotos.indices) {
+                    ensureActive()
                     val photo = currentPhotos[index]
-                    _uiState.update {
-                        it.copy(busyLabel = "Editing photo ${index + 1} of $total")
+                    _uiState.update { state ->
+                        state.copy(
+                            progress = state.progress.copy(
+                                visible = true,
+                                title = "Applying ${filter.label} (${index + 1} / $total)",
+                                cancellable = true
+                            )
+                        )
                     }
 
                     val updatedPhoto = try {
@@ -157,10 +205,13 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                             index = index,
                             filter = filter,
                             strength = strength,
+                            fullResolution = fullResolution,
                             outputDir = sessionCacheDir
                         )
                         completed++
                         photo.copy(editedResult = result, errorMessage = null)
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (t: Throwable) {
                         skipped++
                         photo.copy(
@@ -169,6 +220,7 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                         )
                     }
 
+                    ensureActive()
                     currentPhotos[index] = updatedPhoto
                     val detailText = buildString {
                         append("$completed ready")
@@ -180,10 +232,11 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                             photos = currentPhotos.toList(),
                             progress = ProgressState(
                                 visible = true,
-                                title = "Applying ${filter.label}",
+                                title = "Applying ${filter.label} (${index + 1} / $total)",
                                 done = index + 1,
                                 total = total,
-                                detail = detailText
+                                detail = detailText,
+                                cancellable = true
                             )
                         )
                     }
@@ -195,18 +248,49 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 _uiState.update { state ->
                     state.copy(
+                        isBusy = false,
                         progress = state.progress.copy(
                             visible = true,
                             title = "Batch processing complete",
-                            detail = summaryDetail
+                            detail = summaryDetail,
+                            cancellable = false
                         )
                     )
                 }
-                showToast("$completed edited photo(s) ready for export.")
+                if (completed > 0) {
+                    showToast("$completed edited photo(s) ready for export.")
+                    _scrollToExportEvents.tryEmit(Unit)
+                } else {
+                    showToast("No photos could be processed.")
+                }
+            } catch (_: CancellationException) {
+                _uiState.update { state ->
+                    state.copy(
+                        isBusy = false,
+                        progress = state.progress.copy(
+                            visible = true,
+                            title = "Processing cancelled",
+                            detail = "$completed photo(s) completed before cancellation.",
+                            cancellable = false
+                        )
+                    )
+                }
+                showToast("Processing cancelled.")
             } catch (t: Throwable) {
+                _uiState.update { state ->
+                    state.copy(
+                        isBusy = false,
+                        progress = state.progress.copy(cancellable = false)
+                    )
+                }
                 showToast("Processing stopped: ${t.message ?: "Unexpected error"}")
             } finally {
-                _uiState.update { it.copy(isBusy = false, busyLabel = "") }
+                _uiState.update { state ->
+                    state.copy(
+                        isBusy = false,
+                        progress = state.progress.copy(cancellable = false)
+                    )
+                }
             }
         }
     }
@@ -216,23 +300,26 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
         val readyResults = state.photos.mapNotNull { it.editedResult }
         if (state.isBusy || readyResults.isEmpty()) return
 
-        viewModelScope.launch {
+        activeWorkJob?.cancel()
+        activeWorkJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = "Preparing Gallery export…",
                     progress = ProgressState(
                         visible = true,
                         title = "Saving to Gallery",
                         done = 0,
                         total = readyResults.size,
-                        detail = "Saving edited copies to the BatchFilter Studio album."
+                        detail = "Saving edited copies to the BatchFilter Studio album.",
+                        cancellable = true
                     )
                 )
             }
+            _scrollToProgressEvents.tryEmit(Unit)
 
             try {
                 val summary = exportManager.saveToGallery(readyResults) { done, saved, failed ->
+                    ensureActive()
                     val detail = buildString {
                         append("$saved saved")
                         if (failed > 0) append(", $failed failed")
@@ -245,7 +332,8 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                                 title = "Saving to Gallery",
                                 done = done,
                                 total = readyResults.size,
-                                detail = detail
+                                detail = detail,
+                                cancellable = true
                             )
                         )
                     }
@@ -255,10 +343,25 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                 } else {
                     showToast("${summary.saved} photo(s) saved to your Gallery.")
                 }
+            } catch (_: CancellationException) {
+                _uiState.update { s ->
+                    s.copy(
+                        progress = s.progress.copy(
+                            title = "Gallery export cancelled",
+                            cancellable = false
+                        )
+                    )
+                }
+                showToast("Gallery save cancelled.")
             } catch (t: Throwable) {
                 showToast("Gallery save failed: ${t.message ?: "Check photo access."}")
             } finally {
-                _uiState.update { it.copy(isBusy = false, busyLabel = "") }
+                _uiState.update { s ->
+                    s.copy(
+                        isBusy = false,
+                        progress = s.progress.copy(cancellable = false)
+                    )
+                }
             }
         }
     }
@@ -268,26 +371,29 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
         val readyResults = state.photos.mapNotNull { it.editedResult }
         if (state.isBusy || readyResults.isEmpty()) return
 
-        viewModelScope.launch {
+        activeWorkJob?.cancel()
+        activeWorkJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = "Preparing ZIP archive…",
                     progress = ProgressState(
                         visible = true,
                         title = "Creating your ZIP",
                         done = 0,
                         total = readyResults.size,
-                        detail = "Collecting the finished photos into one archive."
+                        detail = "Collecting the finished photos into one archive.",
+                        cancellable = true
                     )
                 )
             }
+            _scrollToProgressEvents.tryEmit(Unit)
 
             try {
                 val zipUri = exportManager.createZipShareUri(
                     results = readyResults,
                     outputDir = sessionCacheDir
                 ) { done, total ->
+                    ensureActive()
                     _uiState.update { s ->
                         s.copy(
                             progress = s.progress.copy(
@@ -295,17 +401,33 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
                                 title = "Creating your ZIP",
                                 done = done,
                                 total = total,
-                                detail = "Added $done of $total photos."
+                                detail = "Added $done of $total photos.",
+                                cancellable = true
                             )
                         )
                     }
                 }
                 _shareZipEvents.tryEmit(zipUri)
                 showToast("ZIP archive is ready to share.")
+            } catch (_: CancellationException) {
+                _uiState.update { s ->
+                    s.copy(
+                        progress = s.progress.copy(
+                            title = "ZIP export cancelled",
+                            cancellable = false
+                        )
+                    )
+                }
+                showToast("ZIP export cancelled.")
             } catch (t: Throwable) {
                 showToast("ZIP export failed: ${t.message ?: "Unexpected error"}")
             } finally {
-                _uiState.update { it.copy(isBusy = false, busyLabel = "") }
+                _uiState.update { s ->
+                    s.copy(
+                        isBusy = false,
+                        progress = s.progress.copy(cancellable = false)
+                    )
+                }
             }
         }
     }
@@ -327,11 +449,16 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun clearAllEditedResults() {
+        val filesToDelete = _uiState.value.photos.mapNotNull { it.editedResult?.file }
         _uiState.update { state ->
-            state.photos.forEach { it.editedResult?.file?.delete() }
             state.copy(
                 photos = state.photos.map { it.copy(editedResult = null, errorMessage = null) }
             )
+        }
+        if (filesToDelete.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                filesToDelete.forEach { it.delete() }
+            }
         }
     }
 
@@ -343,6 +470,7 @@ class BatchFilterViewModel(application: Application) : AndroidViewModel(applicat
 
     override fun onCleared() {
         super.onCleared()
+        activeWorkJob?.cancel()
         deleteSessionFiles()
     }
 }

@@ -28,6 +28,10 @@
     <string name="filter_strength_title">Filter strength</string>
     <string name="filter_strength_subtitle">Blend the look with your original photo</string>
     <string name="percent_format">%1$d%%</string>
+    <string name="output_quality_title">Full sensor resolution</string>
+    <string name="output_quality_fast_subtitle">Fast high-res mode (up to 2560px)</string>
+    <string name="output_quality_full_subtitle">Original dimensions (slower on large batches)</string>
+    <string name="cancel_processing">Cancel</string>
 
     <string name="step_03">STEP 03</string>
     <string name="section_export_title">Your edits are ready</string>

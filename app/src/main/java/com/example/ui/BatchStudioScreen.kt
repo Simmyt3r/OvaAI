@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,12 +39,15 @@ import com.example.ui.theme.StudioColors
 @Composable
 fun BatchStudioScreen(
     uiState: BatchUiState,
+    listState: LazyListState,
     onAddPhotosClick: () -> Unit,
     onRemovePhoto: (String) -> Unit,
     onClearBatch: () -> Unit,
     onSelectFilter: (FilterPreset) -> Unit,
     onStrengthChange: (Float) -> Unit,
+    onFullResolutionChange: (Boolean) -> Unit,
     onApplyBatch: () -> Unit,
+    onCancelWork: () -> Unit,
     onSaveToGallery: () -> Unit,
     onExportZip: () -> Unit,
     onDismissToast: () -> Unit
@@ -81,6 +85,7 @@ fun BatchStudioScreen(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxSize(),
@@ -158,16 +163,22 @@ fun BatchStudioScreen(
                     FilterPresetSection(
                         activeFilter = uiState.activeFilter,
                         strength = uiState.strength,
+                        fullResolution = uiState.fullResolution,
                         columns = filterColumns,
                         enabled = !uiState.isBusy,
                         onSelectFilter = onSelectFilter,
-                        onStrengthChange = onStrengthChange
+                        onStrengthChange = onStrengthChange,
+                        onFullResolutionChange = onFullResolutionChange
                     )
                 }
 
                 if (uiState.progress.visible) {
                     item(key = "progress_panel") {
-                        ProgressPanelCard(progress = uiState.progress)
+                        ProgressPanelCard(
+                            progress = uiState.progress,
+                            isBusy = uiState.isBusy,
+                            onCancel = onCancelWork
+                        )
                     }
                 }
 
@@ -229,11 +240,6 @@ fun BatchStudioScreen(
             message = uiState.toastMessage,
             onDismiss = onDismissToast,
             modifier = Modifier.align(Alignment.BottomCenter)
-        )
-
-        StudioBusyOverlay(
-            visible = uiState.isBusy,
-            label = uiState.busyLabel
         )
     }
 }
