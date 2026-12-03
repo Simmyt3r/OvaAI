@@ -1,0 +1,44 @@
+<resources>
+    <string name="app_name">BatchFilter Studio</string>
+    <string name="brand_first">BatchFilter </string>
+    <string name="brand_second">Studio</string>
+    <string name="brand_caption">OFFLINE PHOTO EDITOR</string>
+    <string name="clear_batch">Clear batch</string>
+    <string name="eyebrow_privacy">YOUR PHOTOS STAY ON YOUR DEVICE</string>
+    <string name="hero_title_line1">One look.</string>
+    <string name="hero_title_line2">Every photo.</string>
+    <string name="hero_subtitle">Give 10, 20 or more pictures the same finish. Select your photos, choose a look, and export the whole batch.</string>
+    <string name="pill_full_res">Full-resolution export</string>
+    <string name="pill_no_watermark">No watermark</string>
+    <string name="pill_offline">Works offline</string>
+
+    <string name="step_01">STEP 01</string>
+    <string name="section_batch_title">Your photo batch</string>
+    <string name="selected_count_format">%1$d selected</string>
+    <string name="add_photos_title">Add photos</string>
+    <string name="add_photos_subtitle">Choose several images at once, then add more</string>
+    <string name="empty_title">Your batch will appear here</string>
+    <string name="empty_subtitle">Select photos from your device to get started.</string>
+    <string name="badge_edited">Edited</string>
+    <string name="badge_skipped">Skipped</string>
+    <string name="remove_photo_cd">Remove %1$s</string>
+
+    <string name="step_02">STEP 02</string>
+    <string name="section_filter_title">Choose your look</string>
+    <string name="filter_strength_title">Filter strength</string>
+    <string name="filter_strength_subtitle">Blend the look with your original photo</string>
+    <string name="percent_format">%1$d%%</string>
+
+    <string name="step_03">STEP 03</string>
+    <string name="section_export_title">Your edits are ready</string>
+    <string name="ready_count_format">%1$d ready</string>
+    <string name="save_to_gallery">Save to Gallery</string>
+    <string name="export_zip">Export ZIP</string>
+    <string name="export_note">Save individual photos to your Gallery or share one ZIP containing the finished batch.</string>
+
+    <string name="apply_button_format">Apply %1$s to %2$d photos</string>
+    <string name="reapply_button_format">Reapply %1$s to %2$d photos</string>
+    <string name="privacy_note">Private by design. Editing happens on your phone. No account, upload, or internet connection is needed.</string>
+    <string name="progress_default_detail">Photos are processed one at a time to keep memory use manageable.</string>
+    <string name="share_chooser_title">Share edited photos</string>
+</resources>

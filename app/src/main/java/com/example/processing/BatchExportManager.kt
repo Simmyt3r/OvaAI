@@ -1,0 +1,137 @@
+package com.example.processing
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import com.example.model.EditedPhotoResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+data class GallerySaveSummary(
+    val saved: Int,
+    val failed: Int
+)
+
+class BatchExportManager(private val context: Context) {
+
+    companion object {
+        const val ALBUM_NAME = "BatchFilter Studio"
+    }
+
+    suspend fun saveToGallery(
+        results: List<EditedPhotoResult>,
+        onProgress: suspend (done: Int, saved: Int, failed: Int) -> Unit
+    ): GallerySaveSummary = withContext(Dispatchers.IO) {
+        var saved = 0
+        var failed = 0
+
+        results.forEachIndexed { index, result ->
+            val ok = saveSingleImage(result)
+            if (ok) saved++ else failed++
+            onProgress(index + 1, saved, failed)
+        }
+
+        GallerySaveSummary(saved = saved, failed = failed)
+    }
+
+    private fun saveSingleImage(result: EditedPhotoResult): Boolean {
+        if (!result.file.exists()) return false
+        val resolver = context.contentResolver
+
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, result.fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, result.mimeType)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(
+                        MediaStore.Images.Media.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_PICTURES}/$ALBUM_NAME"
+                    )
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+            }
+
+            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+
+            val insertedUri = resolver.insert(collection, values) ?: return false
+
+            try {
+                resolver.openOutputStream(insertedUri)?.use { out ->
+                    FileInputStream(result.file).use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                } ?: run {
+                    resolver.delete(insertedUri, null, null)
+                    return false
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(insertedUri, doneValues, null, null)
+                }
+                true
+            } catch (_: Throwable) {
+                resolver.delete(insertedUri, null, null)
+                false
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun createZipShareUri(
+        results: List<EditedPhotoResult>,
+        outputDir: File,
+        onProgress: suspend (done: Int, total: Int) -> Unit
+    ): Uri = withContext(Dispatchers.IO) {
+        if (!outputDir.exists()) outputDir.mkdirs()
+
+        // Clean up any previous ZIP exports in session cache
+        outputDir.listFiles { file -> file.extension.equals("zip", ignoreCase = true) }
+            ?.forEach { it.delete() }
+
+        val zipFile = File(outputDir, "BatchFilter-Studio-${System.currentTimeMillis()}.zip")
+        val buffer = ByteArray(32 * 1024)
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zipOut ->
+            results.forEachIndexed { index, result ->
+                if (result.file.exists()) {
+                    val entry = ZipEntry(result.fileName)
+                    zipOut.putNextEntry(entry)
+                    BufferedInputStream(FileInputStream(result.file)).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            zipOut.write(buffer, 0, read)
+                        }
+                    }
+                    zipOut.closeEntry()
+                }
+                onProgress(index + 1, results.size)
+            }
+        }
+
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            zipFile
+        )
+    }
+}
