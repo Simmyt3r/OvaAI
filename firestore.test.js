@@ -1,0 +1,659 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+const ADMIN_UID = "owner_admin_001";
+const ADMIN_EMAIL = "Simmyt3r@gmail.com";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+function validUserPayload(uid, overrides = {}) {
+  const past = new Date(Date.now() - 5000);
+  return {
+    userId: uid,
+    email: `${uid}@example.com`,
+    displayName: "Alice Studio",
+    tier: "free",
+    billingCycle: "monthly",
+    subscriptionStatus: "active",
+    accountStatus: "active",
+    autoRenewEnabled: true,
+    weeklyUsedCount: 0,
+    referralCode: `OVA${uid.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8).padEnd(6, "0")}`,
+    referralCount: 0,
+    referralQualified: false,
+    lifetimeAccess: false,
+    weekStartedAt: past,
+    createdAt: past,
+    updatedAt: past,
+    ...overrides,
+  };
+}
+
+function validHistoryPayload(uid, overrides = {}) {
+  const past = new Date(Date.now() - 5000);
+  return {
+    userId: uid,
+    filterName: "Warm",
+    strengthPercent: 72,
+    exposure: 0.1,
+    contrast: 0.05,
+    warmth: 0.15,
+    saturation: 0.0,
+    vignette: 0.2,
+    filenameTemplate: "numbered",
+    watermarkEnabled: false,
+    photoCount: 3,
+    fullResolution: false,
+    exportAction: "processed",
+    photoNames: ["001_img_warm.jpg", "002_img_warm.jpg", "003_img_warm.jpg"],
+    createdAt: past,
+    updatedAt: past,
+    ...overrides,
+  };
+}
+
+function validPresetPayload(uid, overrides = {}) {
+  const past = new Date(Date.now() - 5000);
+  return {
+    userId: uid,
+    name: "Lagos Sunset",
+    filterName: "Warm",
+    strengthPercent: 80,
+    exposure: 0.08,
+    contrast: 0.12,
+    warmth: 0.25,
+    saturation: 0.1,
+    vignette: 0.18,
+    createdAt: past,
+    updatedAt: past,
+    ...overrides,
+  };
+}
+
+function validPaymentPayload(uid, reference, overrides = {}) {
+  const past = new Date(Date.now() - 5000);
+  return {
+    userId: uid,
+    reference,
+    tier: "padi",
+    billingCycle: "yearly",
+    amountKobo: 167400,
+    currency: "NGN",
+    channel: "card",
+    status: "success",
+    createdAt: past,
+    updatedAt: past,
+    ...overrides,
+  };
+}
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated user: denied all reads and writes", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID)));
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("history").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("presets").get());
+  await assertFails(unauthDb.collection("admins").get());
+  await assertFails(unauthDb.collection("admin_audit_logs").get());
+  await assertFails(unauthDb.collection("app_config").doc("global").get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("payments").doc("BFS_123456").set(validPaymentPayload(ALICE_UID, "BFS_123456"))
+  );
+});
+
+test("Owner user account: create, Paystack-verified upgrade, renewal toggle, free downgrade, and isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+
+  // Cannot self-escalate to paid tier or suspended status on creation
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, { tier: "royal" }))
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, { accountStatus: "suspended" }))
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID)));
+  await assertFails(aliceDb.collection("users").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+
+  // Cannot self-modify accountStatus
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      accountStatus: "suspended",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Paid upgrade requires lastPaymentReference
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      tier: "padi",
+      billingCycle: "yearly",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid Paystack-backed tier & lifecycle update
+  const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      tier: "padi",
+      billingCycle: "yearly",
+      lastPaymentReference: "BFS_1700000001_abcd",
+      subscriptionStatus: "active",
+      autoRenewEnabled: true,
+      subscriptionExpiresAt: nextYear,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Toggle auto-renewal
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoRenewEnabled: false,
+      subscriptionStatus: "cancelled",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid switch back to Free tier
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      tier: "free",
+      billingCycle: "monthly",
+      subscriptionStatus: "active",
+      autoRenewEnabled: true,
+      subscriptionExpiresAt: null,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid weekly quota increment
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 1,
+      weekStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("History & Presets subcollections: strict validation and owner isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+
+  const aliceHistory = aliceDb.collection("users").doc(ALICE_UID).collection("history");
+  await assertSucceeds(aliceHistory.doc("batch_001").set(validHistoryPayload(ALICE_UID)));
+  await assertFails(aliceHistory.doc("batch_002").set(validHistoryPayload(ALICE_UID, { exposure: 5.0 })));
+  await assertSucceeds(aliceHistory.orderBy("createdAt", "desc").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("history").get());
+
+  const alicePresets = aliceDb.collection("users").doc(ALICE_UID).collection("presets");
+  await assertSucceeds(alicePresets.doc("preset_1").set(validPresetPayload(ALICE_UID)));
+  await assertFails(alicePresets.doc("preset_bad").set(validPresetPayload(ALICE_UID, { name: "" })));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("presets").get());
+  await assertSucceeds(alicePresets.doc("preset_1").delete());
+});
+
+test("Payments subcollection: verified receipt and immutability", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const alicePayments = aliceDb.collection("users").doc(ALICE_UID).collection("payments");
+  const ref = "BFS_1700000001_abcd";
+
+  await assertSucceeds(alicePayments.doc(ref).set(validPaymentPayload(ALICE_UID, ref)));
+  await assertFails(
+    alicePayments.doc("BFS_bad_amount").set(
+      validPaymentPayload(ALICE_UID, "BFS_bad_amount", {
+        tier: "royal",
+        billingCycle: "monthly",
+        amountKobo: 100,
+      })
+    )
+  );
+  await assertFails(alicePayments.doc(ref).delete());
+});
+
+test("Admin RBAC: email verification guard, directory reads, user management, team delegation, audit logs, and global config", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const spoofAdminDb = testEnv.authenticatedContext("spoof_1", { email: ADMIN_EMAIL, email_verified: false }).firestore();
+  const ownerAdminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID)));
+
+  // Spoofed unverified admin email MUST fail
+  await assertFails(spoofAdminDb.collection("users").get());
+  await assertFails(spoofAdminDb.collection("admin_audit_logs").get());
+
+  // Regular user cannot read /admins list, audit logs, or grant themselves admin
+  await assertFails(aliceDb.collection("admins").get());
+  await assertFails(aliceDb.collection("admin_audit_logs").get());
+  await assertFails(
+    aliceDb.collection("admins").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      email: "alice@example.com",
+      displayName: "Alice",
+      grantedByUid: ALICE_UID,
+      grantedByEmail: "alice@example.com",
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Verified bootstrapped owner admin can list all users and update plan / quota / suspend
+  await assertSucceeds(ownerAdminDb.collection("users").get());
+  await assertSucceeds(
+    ownerAdminDb.collection("users").doc(ALICE_UID).update({
+      tier: "royal",
+      billingCycle: "monthly",
+      subscriptionStatus: "active",
+      autoRenewEnabled: true,
+      weeklyUsedCount: 0,
+      accountStatus: "suspended",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Suspended user cannot mutate their own weekly usage
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Owner admin can grant Bob delegated admin access and write audit log
+  const past = new Date(Date.now() - 1000);
+  await assertSucceeds(
+    ownerAdminDb.collection("admins").doc(BOB_UID).set({
+      userId: BOB_UID,
+      email: "bob@example.com",
+      displayName: "Bob Moderator",
+      grantedByUid: ADMIN_UID,
+      grantedByEmail: ADMIN_EMAIL,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    ownerAdminDb.collection("admin_audit_logs").doc("log_1").set({
+      adminUid: ADMIN_UID,
+      adminEmail: ADMIN_EMAIL,
+      action: "admin_granted",
+      targetUserId: BOB_UID,
+      targetEmail: "bob@example.com",
+      summary: "Granted admin access to Bob Moderator",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Delegated admin Bob can check own admin doc and inspect users/history
+  await assertSucceeds(bobDb.collection("admins").doc(BOB_UID).get());
+  await assertSucceeds(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertSucceeds(bobDb.collection("users").doc(ALICE_UID).collection("payments").get());
+
+  // Audit logs are immutable
+  await assertFails(ownerAdminDb.collection("admin_audit_logs").doc("log_1").delete());
+
+  // Global config: admin can write, signed-in user can read 'global', regular user cannot write
+  await assertSucceeds(
+    ownerAdminDb.collection("app_config").doc("global").set({
+      announcementText: "Scheduled filter upgrade complete!",
+      maintenanceMode: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("app_config").doc("global").get());
+  await assertFails(
+    aliceDb.collection("app_config").doc("global").set({
+      announcementText: "Hacked",
+      maintenanceMode: true,
+      updatedByUid: ALICE_UID,
+      updatedAt: past,
+    })
+  );
+});
+
+test("Referral system & Lifetime Access: atomic claim, self-referral/duplicate denial, 100-referral unlock, and admin grant", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const ownerAdminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  const alicePayload = validUserPayload(ALICE_UID);
+  const bobPayload = validUserPayload(BOB_UID, { displayName: "Bob Creator" });
+  const aliceCode = alicePayload.referralCode;
+
+  // Cannot self-grant lifetimeAccess on create
+  await assertFails(
+    bobDb.collection("users").doc("spoof_life").set(validUserPayload("spoof_life", { lifetimeAccess: true }))
+  );
+
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(alicePayload));
+  await assertSucceeds(
+    aliceDb.collection("referral_codes").doc(aliceCode).set({
+      code: aliceCode,
+      userId: ALICE_UID,
+      displayName: alicePayload.displayName,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(bobDb.collection("users").doc(BOB_UID).set(bobPayload));
+
+  // Alice cannot self-refer
+  const selfBatch = aliceDb.batch();
+  selfBatch.set(aliceDb.collection("referrals").doc(ALICE_UID), {
+    referredUid: ALICE_UID,
+    referredEmail: "alice@example.com",
+    referredName: "Alice Studio",
+    referrerUid: ALICE_UID,
+    referralCode: aliceCode,
+    status: "pending",
+    createdAt: past,
+    updatedAt: past,
+  });
+  await assertFails(selfBatch.commit());
+
+  // Alice cannot unlock lifetimeAccess before 100 subscribed referrals
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lifetimeAccess: true,
+      lifetimeSource: "referral_100",
+      updatedAt: past,
+    })
+  );
+
+  // Unpaid Bob CANNOT increment Alice's referralCount during free referral claim
+  const unpaidIncrementBatch = bobDb.batch();
+  unpaidIncrementBatch.set(bobDb.collection("referrals").doc(BOB_UID), {
+    referredUid: BOB_UID,
+    referredEmail: "bob@example.com",
+    referredName: "Bob Creator",
+    referrerUid: ALICE_UID,
+    referralCode: aliceCode,
+    status: "pending",
+    createdAt: past,
+    updatedAt: past,
+  });
+  unpaidIncrementBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    referredByUid: ALICE_UID,
+    referredByCode: aliceCode,
+    referralQualified: false,
+    updatedAt: past,
+  });
+  unpaidIncrementBatch.update(bobDb.collection("users").doc(ALICE_UID), {
+    referralCount: 1,
+    updatedAt: past,
+  });
+  await assertFails(unpaidIncrementBatch.commit());
+
+  // Valid pending claim (Free Bob links Alice's code without incrementing referralCount yet)
+  const pendingClaimBatch = bobDb.batch();
+  pendingClaimBatch.set(bobDb.collection("referrals").doc(BOB_UID), {
+    referredUid: BOB_UID,
+    referredEmail: "bob@example.com",
+    referredName: "Bob Creator",
+    referrerUid: ALICE_UID,
+    referralCode: aliceCode,
+    status: "pending",
+    createdAt: past,
+    updatedAt: past,
+  });
+  pendingClaimBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    referredByUid: ALICE_UID,
+    referredByCode: aliceCode,
+    referralQualified: false,
+    updatedAt: past,
+  });
+  await assertSucceeds(pendingClaimBatch.commit());
+
+  // Alice can list her pending/subscribed referrals
+  await assertSucceeds(
+    aliceDb.collection("referrals").where("referrerUid", "==", ALICE_UID).get()
+  );
+
+  // Bob cannot claim a second time
+  await assertFails(
+    bobDb.collection("referrals").doc(BOB_UID).set({
+      referredUid: BOB_UID,
+      referredEmail: "bob@example.com",
+      referredName: "Bob Creator",
+      referrerUid: ALICE_UID,
+      referralCode: aliceCode,
+      status: "pending",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Bob subscribes to Padi (Paystack verified) -> referral upgrades to subscribed and Alice referralCount increments to 1
+  const subscribeBatch = bobDb.batch();
+  const nextMonth = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  subscribeBatch.update(bobDb.collection("users").doc(BOB_UID), {
+    tier: "padi",
+    billingCycle: "monthly",
+    lastPaymentReference: "BFS_1700000999_sub1",
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    subscriptionExpiresAt: nextMonth,
+    referralQualified: true,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  subscribeBatch.set(
+    bobDb.collection("users").doc(BOB_UID).collection("payments").doc("BFS_1700000999_sub1"),
+    validPaymentPayload(BOB_UID, "BFS_1700000999_sub1", {
+      tier: "padi",
+      billingCycle: "monthly",
+      amountKobo: 15000,
+    })
+  );
+  subscribeBatch.update(bobDb.collection("referrals").doc(BOB_UID), {
+    status: "subscribed",
+    subscribedTier: "padi",
+    qualifiedAt: new Date(Date.now() - 1000),
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  subscribeBatch.update(bobDb.collection("users").doc(ALICE_UID), {
+    referralCount: 1,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertSucceeds(subscribeBatch.commit());
+
+  // Once Alice reaches 100 subscribed referrals, Alice can sync her referral_100 lifetime entitlement
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({ referralCount: 100 });
+  });
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      lifetimeAccess: true,
+      lifetimeSource: "referral_100",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Already-paid Charlie claiming Alice's code credits immediately as subscribed
+  const charlieUid = "charlie_789";
+  const charlieDb = testEnv.authenticatedContext(charlieUid, { email: "charlie@example.com", email_verified: true }).firestore();
+  await assertSucceeds(charlieDb.collection("users").doc(charlieUid).set(validUserPayload(charlieUid, { displayName: "Charlie Pro" })));
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(charlieUid).update({
+      tier: "padi",
+      subscriptionStatus: "active",
+    });
+  });
+  const charliePaidClaimBatch = charlieDb.batch();
+  charliePaidClaimBatch.set(charlieDb.collection("referrals").doc(charlieUid), {
+    referredUid: charlieUid,
+    referredEmail: "charlie@example.com",
+    referredName: "Charlie Pro",
+    referrerUid: ALICE_UID,
+    referralCode: aliceCode,
+    status: "subscribed",
+    subscribedTier: "padi",
+    qualifiedAt: new Date(Date.now() - 1000),
+    createdAt: past,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  charliePaidClaimBatch.update(charlieDb.collection("users").doc(charlieUid), {
+    referredByUid: ALICE_UID,
+    referredByCode: aliceCode,
+    referralQualified: true,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  charliePaidClaimBatch.update(charlieDb.collection("users").doc(ALICE_UID), {
+    referralCount: 101,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertSucceeds(charliePaidClaimBatch.commit());
+
+  // Paid user Dave with an unqualified pending referral can self-qualify once (e.g., proxy subscription)
+  const daveUid = "dave_101";
+  const daveDb = testEnv.authenticatedContext(daveUid, { email: "dave@example.com", email_verified: true }).firestore();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(daveUid).set(
+      validUserPayload(daveUid, {
+        displayName: "Dave Proxy",
+        tier: "royal",
+        subscriptionStatus: "active",
+        referredByUid: ALICE_UID,
+        referredByCode: aliceCode,
+        referralQualified: false,
+      })
+    );
+    await ctx.firestore().collection("referrals").doc(daveUid).set({
+      referredUid: daveUid,
+      referredEmail: "dave@example.com",
+      referredName: "Dave Proxy",
+      referrerUid: ALICE_UID,
+      referralCode: aliceCode,
+      status: "pending",
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+  const daveQualifyBatch = daveDb.batch();
+  daveQualifyBatch.update(daveDb.collection("users").doc(daveUid), {
+    referralQualified: true,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  daveQualifyBatch.update(daveDb.collection("referrals").doc(daveUid), {
+    status: "subscribed",
+    subscribedTier: "royal",
+    qualifiedAt: new Date(Date.now() - 1000),
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  daveQualifyBatch.update(daveDb.collection("users").doc(ALICE_UID), {
+    referralCount: 102,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertSucceeds(daveQualifyBatch.commit());
+
+  // Admin upgrading a pending referred user Eve to Family also qualifies Eve's referral
+  const eveUid = "eve_202";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(eveUid).set(
+      validUserPayload(eveUid, {
+        displayName: "Eve Pending",
+        referredByUid: ALICE_UID,
+        referredByCode: aliceCode,
+        referralQualified: false,
+      })
+    );
+    await ctx.firestore().collection("referrals").doc(eveUid).set({
+      referredUid: eveUid,
+      referredEmail: "eve@example.com",
+      referredName: "Eve Pending",
+      referrerUid: ALICE_UID,
+      referralCode: aliceCode,
+      status: "pending",
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+  const adminQualifyBatch = ownerAdminDb.batch();
+  adminQualifyBatch.update(ownerAdminDb.collection("users").doc(eveUid), {
+    tier: "family",
+    billingCycle: "monthly",
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    referralQualified: true,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  adminQualifyBatch.update(ownerAdminDb.collection("referrals").doc(eveUid), {
+    status: "subscribed",
+    subscribedTier: "family",
+    qualifiedAt: new Date(Date.now() - 1000),
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  adminQualifyBatch.update(ownerAdminDb.collection("users").doc(ALICE_UID), {
+    referralCount: 103,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  await assertSucceeds(adminQualifyBatch.commit());
+
+  // Admin can directly grant and revoke Lifetime Access for Bob with audit log
+  await assertSucceeds(
+    ownerAdminDb.collection("users").doc(BOB_UID).update({
+      lifetimeAccess: true,
+      lifetimeSource: "admin_grant",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    ownerAdminDb.collection("admin_audit_logs").doc("log_lifetime_1").set({
+      adminUid: ADMIN_UID,
+      adminEmail: ADMIN_EMAIL,
+      action: "lifetime_granted",
+      targetUserId: BOB_UID,
+      targetEmail: "bob@example.com",
+      summary: "Granted Lifetime Access to Bob Creator",
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    ownerAdminDb.collection("users").doc(BOB_UID).update({
+      lifetimeAccess: false,
+      lifetimeSource: null,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});

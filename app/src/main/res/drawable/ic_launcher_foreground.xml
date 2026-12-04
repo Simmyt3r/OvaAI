@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_launcher_artwork_1796302715466"
+        android:drawable="@drawable/silabs_logo"
         android:gravity="center" />
 </layer-list>

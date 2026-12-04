@@ -16,6 +16,36 @@ enum class FilterPreset(
     Bright("Bright", listOf(0xFFA3B8A8, 0xFFF2E9D9, 0xFFD29B80))
 }
 
+data class FilterAdjustments(
+    val exposure: Float = 0f,
+    val contrast: Float = 0f,
+    val warmth: Float = 0f,
+    val saturation: Float = 0f,
+    val vignette: Float = 0f
+) {
+    val isDefault: Boolean
+        get() = kotlin.math.abs(exposure) < 0.005f &&
+            kotlin.math.abs(contrast) < 0.005f &&
+            kotlin.math.abs(warmth) < 0.005f &&
+            kotlin.math.abs(saturation) < 0.005f &&
+            vignette < 0.005f
+}
+
+enum class FilenameTemplate(
+    val id: String,
+    val label: String,
+    val previewSample: String
+) {
+    NUMBERED("numbered", "001_name", "001_photo_warm.jpg"),
+    DATED("dated", "Date_001", "20261204_001_photo.jpg"),
+    CUSTOM_PREFIX("custom_prefix", "Prefix_001", "OvaAI_001_photo.jpg");
+
+    companion object {
+        fun fromId(raw: String?): FilenameTemplate =
+            entries.firstOrNull { it.id == raw } ?: NUMBERED
+    }
+}
+
 data class EditedPhotoResult(
     val file: File,
     val fileName: String,
@@ -43,9 +73,15 @@ data class ProgressState(
 
 data class BatchUiState(
     val photos: List<BatchPhoto> = emptyList(),
+    val selectedPreviewPhotoId: String? = null,
     val activeFilter: FilterPreset = FilterPreset.Warm,
     val strength: Float = 0.72f,
+    val adjustments: FilterAdjustments = FilterAdjustments(),
     val fullResolution: Boolean = false,
+    val filenameTemplate: FilenameTemplate = FilenameTemplate.NUMBERED,
+    val customPrefix: String = "OvaAI",
+    val watermarkEnabled: Boolean = false,
+    val watermarkText: String = "© silabs.com.ng",
     val isBusy: Boolean = false,
     val progress: ProgressState = ProgressState(),
     val toastMessage: String? = null
@@ -53,4 +89,6 @@ data class BatchUiState(
     val totalCount: Int get() = photos.size
     val readyCount: Int get() = photos.count { it.editedResult != null }
     val allReady: Boolean get() = totalCount > 0 && readyCount == totalCount
+    val activePreviewPhoto: BatchPhoto?
+        get() = photos.firstOrNull { it.id == selectedPreviewPhotoId } ?: photos.firstOrNull()
 }

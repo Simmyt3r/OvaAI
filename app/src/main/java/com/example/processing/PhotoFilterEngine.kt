@@ -5,24 +5,33 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.example.model.BatchPhoto
 import com.example.model.EditedPhotoResult
+import com.example.model.FilenameTemplate
+import com.example.model.FilterAdjustments
 import com.example.model.FilterPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -49,24 +58,46 @@ class PhotoFilterEngine(private val context: Context) {
         displayName to mimeType
     }
 
+    suspend fun decodePreviewBitmap(
+        uri: Uri,
+        maxEdge: Int = PREVIEW_MAX_EDGE
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        try {
+            decodeBitmapCapped(uri, maxEdge)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun processPhoto(
         photo: BatchPhoto,
         index: Int,
         filter: FilterPreset,
         strength: Float,
+        adjustments: FilterAdjustments,
         fullResolution: Boolean,
+        filenameTemplate: FilenameTemplate,
+        customPrefix: String,
+        watermarkEnabled: Boolean,
+        watermarkText: String,
         outputDir: File
     ): EditedPhotoResult = withTimeout(PER_PHOTO_TIMEOUT_MS) {
         withContext(Dispatchers.IO) {
             if (!outputDir.exists()) outputDir.mkdirs()
 
-            val unchanged = filter == FilterPreset.Original || strength <= 0f
-            val prefix = (index + 1).toString().padStart(3, '0')
-            val cleanBase = cleanBaseName(photo.displayName)
+            val presetUnchanged = filter == FilterPreset.Original || strength <= 0f
+            val unchanged = presetUnchanged && adjustments.isDefault && !watermarkEnabled
 
             if (unchanged) {
                 val ext = getOriginalExtension(photo.displayName, photo.mimeType)
-                val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
+                val fileName = buildOutputFileName(
+                    index = index,
+                    originalName = photo.displayName,
+                    filter = filter,
+                    template = filenameTemplate,
+                    customPrefix = customPrefix,
+                    ext = ext
+                )
                 val outFile = File(outputDir, fileName)
                 try {
                     copyOriginalBytes(context.contentResolver, photo.sourceUri, outFile)
@@ -93,21 +124,33 @@ class PhotoFilterEngine(private val context: Context) {
                     hasAlpha = srcBitmap.hasAlpha()
                 )
                 val ext = getOutputExtension(targetMime)
-                val fileName = "${prefix}_${cleanBase}_${filter.label.lowercase()}.$ext"
+                val fileName = buildOutputFileName(
+                    index = index,
+                    originalName = photo.displayName,
+                    filter = filter,
+                    template = filenameTemplate,
+                    customPrefix = customPrefix,
+                    ext = ext
+                )
                 outFile = File(outputDir, fileName)
 
-                outBitmap = Bitmap.createBitmap(
-                    srcBitmap.width.coerceAtLeast(1),
-                    srcBitmap.height.coerceAtLeast(1),
-                    Bitmap.Config.ARGB_8888
-                )
+                val w = srcBitmap.width.coerceAtLeast(1)
+                val h = srcBitmap.height.coerceAtLeast(1)
+                outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
 
-                val blendedMatrix = buildBlendedFilterMatrix(filter, strength)
+                val blendedMatrix = buildBlendedFilterMatrix(filter, strength, adjustments)
                 val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
                     colorFilter = ColorMatrixColorFilter(blendedMatrix)
                 }
                 val canvas = Canvas(outBitmap)
                 canvas.drawBitmap(srcBitmap, 0f, 0f, paint)
+
+                if (adjustments.vignette > 0.005f) {
+                    drawVignette(canvas, w.toFloat(), h.toFloat(), adjustments.vignette)
+                }
+                if (watermarkEnabled && watermarkText.isNotBlank()) {
+                    drawCreatorWatermark(canvas, w.toFloat(), h.toFloat(), watermarkText.trim())
+                }
 
                 FileOutputStream(outFile).use { fos ->
                     val format = when (targetMime) {
@@ -139,6 +182,59 @@ class PhotoFilterEngine(private val context: Context) {
                 outBitmap?.recycle()
             }
         }
+    }
+
+    private fun drawVignette(canvas: Canvas, width: Float, height: Float, intensity: Float) {
+        val alpha = (intensity.coerceIn(0f, 0.8f) * 215f).roundToInt().coerceIn(0, 210)
+        if (alpha <= 0) return
+        val cx = width * 0.5f
+        val cy = height * 0.5f
+        val radius = (max(width, height) * 0.78f).coerceAtLeast(1f)
+        val gradient = RadialGradient(
+            cx,
+            cy,
+            radius,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(alpha, 0, 0, 0)),
+            floatArrayOf(0f, 0.48f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = gradient
+        }
+        canvas.drawRect(0f, 0f, width, height, paint)
+    }
+
+    private fun drawCreatorWatermark(canvas: Canvas, width: Float, height: Float, text: String) {
+        val label = text.take(36)
+        val minEdge = kotlin.math.min(width, height).coerceAtLeast(100f)
+        val textSize = (minEdge * 0.032f).coerceIn(14f, 64f)
+        val margin = (minEdge * 0.035f).coerceIn(14f, 72f)
+        val padH = textSize * 0.65f
+        val padV = textSize * 0.38f
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(240, 244, 246, 252)
+            this.textSize = textSize
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setShadowLayer(4f, 0f, 2f, Color.argb(140, 0, 0, 0))
+        }
+        val textWidth = textPaint.measureText(label)
+        val fm = textPaint.fontMetrics
+        val textHeight = fm.descent - fm.ascent
+
+        val pillRight = width - margin
+        val pillBottom = height - margin
+        val pillLeft = (pillRight - textWidth - padH * 2f).coerceAtLeast(margin)
+        val pillTop = (pillBottom - textHeight - padV * 2f).coerceAtLeast(margin)
+
+        val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(148, 7, 10, 24)
+        }
+        val radius = (pillBottom - pillTop) * 0.35f
+        canvas.drawRoundRect(pillLeft, pillTop, pillRight, pillBottom, radius, radius, pillPaint)
+
+        val baseline = pillTop + padV - fm.ascent
+        canvas.drawText(label, pillLeft + padH, baseline, textPaint)
     }
 
     private fun decodeBitmapCapped(uri: Uri, maxEdge: Int): Bitmap {
@@ -259,14 +355,39 @@ class PhotoFilterEngine(private val context: Context) {
 
     companion object {
         const val FAST_HIGH_RES_MAX_EDGE = 2560
+        const val PREVIEW_MAX_EDGE = 720
         private const val PER_PHOTO_TIMEOUT_MS = 30_000L
 
         fun cleanBaseName(filename: String): String {
             val withoutExt = filename.replace(Regex("\\.[^.]+$"), "")
             val sanitized = withoutExt.replace(Regex("[^a-zA-Z0-9_-]+"), "_")
                 .trim('_')
-                .take(60)
+                .take(48)
             return sanitized.ifEmpty { "photo" }
+        }
+
+        fun buildOutputFileName(
+            index: Int,
+            originalName: String,
+            filter: FilterPreset,
+            template: FilenameTemplate,
+            customPrefix: String,
+            ext: String
+        ): String {
+            val prefixNum = (index + 1).toString().padStart(3, '0')
+            val cleanBase = cleanBaseName(originalName)
+            val lookSlug = filter.label.lowercase()
+            return when (template) {
+                FilenameTemplate.NUMBERED -> "${prefixNum}_${cleanBase}_$lookSlug.$ext"
+                FilenameTemplate.DATED -> {
+                    val dateStamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                    "${dateStamp}_${prefixNum}_${cleanBase}_$lookSlug.$ext"
+                }
+                FilenameTemplate.CUSTOM_PREFIX -> {
+                    val safePrefix = cleanBaseName(customPrefix.ifBlank { "SiLab" }).take(24)
+                    "${safePrefix}_${prefixNum}_${cleanBase}.$ext"
+                }
+            }
         }
 
         fun getOutputExtension(mime: String): String = when (mime) {
@@ -287,18 +408,49 @@ class PhotoFilterEngine(private val context: Context) {
             else -> "image/jpeg"
         }
 
-        fun buildBlendedFilterMatrix(preset: FilterPreset, strength: Float): ColorMatrix {
+        fun buildBlendedFilterMatrix(
+            preset: FilterPreset,
+            strength: Float,
+            adjustments: FilterAdjustments = FilterAdjustments()
+        ): ColorMatrix {
             val amount = strength.coerceIn(0f, 1f)
-            if (preset == FilterPreset.Original || amount <= 0f) return ColorMatrix()
-
-            val target = buildFilterMatrix(preset).array
-            val identity = ColorMatrix().array
-            val blended = FloatArray(20)
-            val inv = 1f - amount
-            for (i in 0 until 20) {
-                blended[i] = identity[i] * inv + target[i] * amount
+            val baseMatrix = if (preset == FilterPreset.Original || amount <= 0f) {
+                ColorMatrix()
+            } else {
+                val target = buildFilterMatrix(preset).array
+                val identity = ColorMatrix().array
+                val blended = FloatArray(20)
+                val inv = 1f - amount
+                for (i in 0 until 20) {
+                    blended[i] = identity[i] * inv + target[i] * amount
+                }
+                ColorMatrix(blended)
             }
-            return ColorMatrix(blended)
+
+            if (kotlin.math.abs(adjustments.exposure) >= 0.005f) {
+                baseMatrix.postConcat(brightnessMatrix(1f + adjustments.exposure.coerceIn(-0.5f, 0.5f) * 0.7f))
+            }
+            if (kotlin.math.abs(adjustments.contrast) >= 0.005f) {
+                baseMatrix.postConcat(contrastMatrix(1f + adjustments.contrast.coerceIn(-0.4f, 0.4f)))
+            }
+            if (kotlin.math.abs(adjustments.warmth) >= 0.005f) {
+                val w = adjustments.warmth.coerceIn(-0.5f, 0.5f)
+                baseMatrix.postConcat(hueRotateMatrix(-w * 18f))
+                baseMatrix.postConcat(
+                    ColorMatrix(
+                        floatArrayOf(
+                            1f + (w * 0.14f), 0f, 0f, 0f, 0f,
+                            0f, 1f + (w * 0.03f), 0f, 0f, 0f,
+                            0f, 0f, 1f - (w * 0.16f), 0f, 0f,
+                            0f, 0f, 0f, 1f, 0f
+                        )
+                    )
+                )
+            }
+            if (kotlin.math.abs(adjustments.saturation) >= 0.005f) {
+                baseMatrix.postConcat(saturateMatrix((1f + adjustments.saturation.coerceIn(-0.5f, 0.5f)).coerceAtLeast(0f)))
+            }
+            return baseMatrix
         }
 
         fun buildFilterMatrix(preset: FilterPreset): ColorMatrix {

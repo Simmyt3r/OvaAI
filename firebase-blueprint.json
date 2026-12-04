@@ -1,0 +1,605 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user account, subscription tier, billing lifecycle, account status, and weekly photo quota counter.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner."
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address from Google Sign-In."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL from Google Sign-In."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["free", "padi", "family", "royal"],
+          "description": "Active subscription tier."
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "yearly"],
+          "description": "Subscription billing cycle; yearly applies a 7% discount."
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["active", "cancelled", "past_due"],
+          "description": "Current subscription renewal status."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Administrative account access state."
+        },
+        "autoRenewEnabled": {
+          "type": "boolean",
+          "description": "Whether auto-renewal is enabled for paid plans."
+        },
+        "subscriptionExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the current paid billing period ends."
+        },
+        "lastPaymentReference": {
+          "type": "string",
+          "description": "Most recent verified Paystack transaction reference for paid plans."
+        },
+        "weeklyUsedCount": {
+          "type": "integer",
+          "description": "Number of photos processed during the current weekly window."
+        },
+        "weekStartedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp marking the start of the current 7-day quota window (clients submit FieldValue.serverTimestamp())."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Account creation server timestamp (clients submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp (clients submit FieldValue.serverTimestamp())."
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Unique uppercase referral code owned by this user."
+        },
+        "referredByUid": {
+          "type": "string",
+          "description": "UID of the user whose referral code was claimed by this user."
+        },
+        "referredByCode": {
+          "type": "string",
+          "description": "Referral code claimed by this user."
+        },
+        "referralCount": {
+          "type": "integer",
+          "description": "Total number of referred users who have subscribed to a paid plan."
+        },
+        "referralQualified": {
+          "type": "boolean",
+          "description": "True once this referred user has subscribed to a paid plan and counted toward their referrer's 100-subscriber goal."
+        },
+        "lifetimeAccess": {
+          "type": "boolean",
+          "description": "True when user has unlocked lifetime unlimited access via 100 subscribed referrals or admin grant."
+        },
+        "lifetimeSource": {
+          "type": "string",
+          "enum": ["referral_100", "admin_grant"],
+          "description": "Origin of lifetime access entitlement."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "tier",
+        "billingCycle",
+        "weeklyUsedCount",
+        "weekStartedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BatchHistoryEntry": {
+      "title": "BatchHistoryEntry",
+      "description": "Record of a processed photo batch with filter preset, strength, fine-tune adjustments, export template, and export status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the entry owner."
+        },
+        "filterName": {
+          "type": "string",
+          "enum": ["Original", "Warm", "Cool", "Mono", "Vintage", "Vivid", "Bright"],
+          "description": "Applied filter preset label."
+        },
+        "strengthPercent": {
+          "type": "integer",
+          "description": "Applied filter strength percentage (0 to 100)."
+        },
+        "exposure": {
+          "type": "number",
+          "description": "Manual exposure offset (-0.5 to 0.5)."
+        },
+        "contrast": {
+          "type": "number",
+          "description": "Manual contrast offset (-0.4 to 0.4)."
+        },
+        "warmth": {
+          "type": "number",
+          "description": "Manual warmth offset (-0.5 to 0.5)."
+        },
+        "saturation": {
+          "type": "number",
+          "description": "Manual saturation offset (-0.5 to 0.5)."
+        },
+        "vignette": {
+          "type": "number",
+          "description": "Radial vignette intensity (0.0 to 0.8)."
+        },
+        "filenameTemplate": {
+          "type": "string",
+          "enum": ["numbered", "dated", "custom_prefix"],
+          "description": "Export filename template used."
+        },
+        "watermarkEnabled": {
+          "type": "boolean",
+          "description": "Whether creator signature watermark was applied."
+        },
+        "photoCount": {
+          "type": "integer",
+          "description": "Number of photos processed in the batch."
+        },
+        "fullResolution": {
+          "type": "boolean",
+          "description": "True if full sensor resolution was enabled; false for 2560px fast high-res."
+        },
+        "exportAction": {
+          "type": "string",
+          "enum": ["processed", "gallery", "zip"],
+          "description": "Most recent export state for this batch."
+        },
+        "photoNames": {
+          "type": "array",
+          "description": "Up to 50 filenames included in this processed batch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the batch completed (clients submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the history record was last updated (clients submit FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "filterName",
+        "strengthPercent",
+        "photoCount",
+        "fullResolution",
+        "exportAction",
+        "photoNames",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedFilterPreset": {
+      "title": "SavedFilterPreset",
+      "description": "User-saved custom filter recipe with base preset, strength, and manual fine-tune sliders.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the preset owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "User-assigned look name."
+        },
+        "filterName": {
+          "type": "string",
+          "enum": ["Original", "Warm", "Cool", "Mono", "Vintage", "Vivid", "Bright"],
+          "description": "Base filter preset label."
+        },
+        "strengthPercent": {
+          "type": "integer",
+          "description": "Filter strength percentage (0 to 100)."
+        },
+        "exposure": {
+          "type": "number",
+          "description": "Exposure adjustment (-0.5 to 0.5)."
+        },
+        "contrast": {
+          "type": "number",
+          "description": "Contrast adjustment (-0.4 to 0.4)."
+        },
+        "warmth": {
+          "type": "number",
+          "description": "Warmth adjustment (-0.5 to 0.5)."
+        },
+        "saturation": {
+          "type": "number",
+          "description": "Saturation adjustment (-0.5 to 0.5)."
+        },
+        "vignette": {
+          "type": "number",
+          "description": "Vignette intensity (0.0 to 0.8)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "filterName",
+        "strengthPercent",
+        "exposure",
+        "contrast",
+        "warmth",
+        "saturation",
+        "vignette",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaystackPaymentReceipt": {
+      "title": "PaystackPaymentReceipt",
+      "description": "Verified Paystack checkout transaction receipt linked to a subscription upgrade.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the payer."
+        },
+        "reference": {
+          "type": "string",
+          "description": "Unique Paystack transaction reference."
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["padi", "family", "royal"],
+          "description": "Purchased subscription tier."
+        },
+        "billingCycle": {
+          "type": "string",
+          "enum": ["monthly", "yearly"],
+          "description": "Purchased billing cycle."
+        },
+        "amountKobo": {
+          "type": "integer",
+          "description": "Verified NGN amount paid in kobo."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["NGN"],
+          "description": "Transaction currency."
+        },
+        "channel": {
+          "type": "string",
+          "description": "Paystack payment channel (e.g., card, bank_transfer, ussd)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["success"],
+          "description": "Verified Paystack transaction status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when payment receipt was recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when payment receipt was updated."
+        }
+      },
+      "required": [
+        "userId",
+        "reference",
+        "tier",
+        "billingCycle",
+        "amountKobo",
+        "currency",
+        "channel",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted administrator membership document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the delegated admin."
+        },
+        "email": {
+          "type": "string",
+          "description": "Admin email address."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Admin display name."
+        },
+        "grantedByUid": {
+          "type": "string",
+          "description": "UID of the admin who granted access."
+        },
+        "grantedByEmail": {
+          "type": "string",
+          "description": "Email of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin role was granted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin role was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "email",
+        "displayName",
+        "grantedByUid",
+        "grantedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable log of administrative changes to user plans, quotas, statuses, roles, and global studio config.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the acting admin."
+        },
+        "adminEmail": {
+          "type": "string",
+          "description": "Email of the acting admin."
+        },
+        "action": {
+          "type": "string",
+          "enum": ["plan_updated", "quota_reset", "renewal_toggled", "status_changed", "admin_granted", "admin_revoked", "config_updated", "lifetime_granted", "lifetime_revoked"],
+          "description": "Categorized admin action identifier."
+        },
+        "targetUserId": {
+          "type": "string",
+          "description": "Target user UID or global resource identifier."
+        },
+        "targetEmail": {
+          "type": "string",
+          "description": "Target user email or descriptor."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Human-readable description of the administrative change."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when action occurred."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when record was written."
+        }
+      },
+      "required": [
+        "adminUid",
+        "adminEmail",
+        "action",
+        "targetUserId",
+        "targetEmail",
+        "summary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudioGlobalConfig": {
+      "title": "StudioGlobalConfig",
+      "description": "Global studio announcement banner and maintenance mode toggle managed by admins.",
+      "type": "object",
+      "properties": {
+        "announcementText": {
+          "type": "string",
+          "description": "Optional studio announcement banner shown to signed-in users."
+        },
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "When true, new batch processing is temporarily paused with a notice."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "description": "UID of the admin who last saved global configuration."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last global configuration save."
+        }
+      },
+      "required": [
+        "announcementText",
+        "maintenanceMode",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Immutable public lookup mapping from a short uppercase referral code to its owning user UID.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Uppercase alphanumeric referral code."
+        },
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the referral code owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Referrer display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when referral code was registered."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when referral code was created."
+        }
+      },
+      "required": ["code", "userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "ReferralClaim": {
+      "title": "ReferralClaim",
+      "description": "One-time referral attribution record keyed by the referred user's UID; starts as pending and upgrades to subscribed when the user subscribes to a paid plan.",
+      "type": "object",
+      "properties": {
+        "referredUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user claiming the referral code."
+        },
+        "referredEmail": {
+          "type": "string",
+          "description": "Email of the referred user."
+        },
+        "referredName": {
+          "type": "string",
+          "description": "Display name of the referred user."
+        },
+        "referrerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the referrer."
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Claimed uppercase referral code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "subscribed"],
+          "description": "Pending until referred user subscribes to Padi, Family, or Royal."
+        },
+        "subscribedTier": {
+          "type": "string",
+          "enum": ["padi", "family", "royal"],
+          "description": "Paid tier purchased by the referred user."
+        },
+        "qualifiedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when referred user subscribed and counted toward the referrer goal."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when referral claim was recorded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when referral record was last updated."
+        }
+      },
+      "required": ["referredUid", "referredEmail", "referredName", "referrerUid", "referralCode", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Per-user account profile, subscription tier, renewal lifecycle, referral progress, lifetime status, and weekly quota usage."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": {
+        "$ref": "#/entities/BatchHistoryEntry"
+      },
+      "description": "Per-user processed batch history subcollection."
+    },
+    "/users/{userId}/presets/{presetId}": {
+      "schema": {
+        "$ref": "#/entities/SavedFilterPreset"
+      },
+      "description": "Per-user saved custom filter recipes."
+    },
+    "/users/{userId}/payments/{paymentId}": {
+      "schema": {
+        "$ref": "#/entities/PaystackPaymentReceipt"
+      },
+      "description": "Per-user verified Paystack payment receipts subcollection."
+    },
+    "/referral_codes/{code}": {
+      "schema": {
+        "$ref": "#/entities/ReferralCode"
+      },
+      "description": "Referral code directory mapping uppercase codes to referrer UIDs."
+    },
+    "/referrals/{referredUid}": {
+      "schema": {
+        "$ref": "#/entities/ReferralClaim"
+      },
+      "description": "One-time immutable referral attribution records."
+    },
+    "/admins/{adminUid}": {
+      "schema": {
+        "$ref": "#/entities/AdminMember"
+      },
+      "description": "Trusted administrator membership registry keyed by UID."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AdminAuditLog"
+      },
+      "description": "Immutable administrative audit trail."
+    },
+    "/app_config/{configId}": {
+      "schema": {
+        "$ref": "#/entities/StudioGlobalConfig"
+      },
+      "description": "Global studio operational settings (singleton doc 'global')."
+    }
+  }
+}

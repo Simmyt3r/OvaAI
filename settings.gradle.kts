@@ -22,5 +22,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "BatchFilter Studio"
+rootProject.name = "OvaAI"
 include(":app")

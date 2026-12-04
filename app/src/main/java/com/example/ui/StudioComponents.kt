@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,7 +97,9 @@ import kotlin.math.roundToInt
 @Composable
 fun StudioTopBar(
     canClear: Boolean,
-    onClearClick: () -> Unit
+    onClearClick: () -> Unit,
+    quotaBadgeText: String? = null,
+    onQuotaClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -105,37 +109,23 @@ fun StudioTopBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
+            Image(
+                painter = painterResource(id = R.drawable.silabs_logo),
+                contentDescription = stringResource(R.string.logo_cd),
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                StudioColors.Accent.copy(alpha = 0.16f),
-                                StudioColors.Accent.copy(alpha = 0.03f)
-                            )
-                        )
-                    )
+                    .size(44.dp)
+                    .clip(CircleShape)
                     .border(
-                        width = 1.dp,
-                        color = StudioColors.Accent.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(14.dp)
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "BF",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.8).sp
-                    ),
-                    color = StudioColors.Accent
-                )
-            }
+                        width = 1.5.dp,
+                        color = StudioColors.AccentBorder,
+                        shape = CircleShape
+                    )
+            )
 
             Column {
                 Text(
@@ -146,28 +136,59 @@ fun StudioTopBar(
                         }
                     },
                     style = MaterialTheme.typography.titleMedium,
-                    color = StudioColors.TextPrimary
+                    color = StudioColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = stringResource(R.string.brand_caption),
                     style = MaterialTheme.typography.labelSmall,
-                    color = StudioColors.TextKicker
+                    color = StudioColors.TextKicker,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        TextButton(
-            onClick = onClearClick,
-            enabled = canClear,
-            modifier = Modifier
-                .minimumInteractiveComponentSize()
-                .testTag("clear_batch_button")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                text = stringResource(R.string.clear_batch),
-                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                color = if (canClear) StudioColors.TextMuted else StudioColors.TextMuted.copy(alpha = 0.3f)
-            )
+            if (quotaBadgeText != null && onQuotaClick != null) {
+                Surface(
+                    shape = CircleShape,
+                    color = StudioColors.AccentTint,
+                    border = BorderStroke(1.dp, StudioColors.AccentBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onQuotaClick)
+                        .testTag("quota_pill_button")
+                ) {
+                    Text(
+                        text = quotaBadgeText,
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
+                        color = StudioColors.Accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
+            TextButton(
+                onClick = onClearClick,
+                enabled = canClear,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("clear_batch_button")
+            ) {
+                Text(
+                    text = stringResource(R.string.clear_batch),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                    color = if (canClear) StudioColors.TextMuted else StudioColors.TextMuted.copy(alpha = 0.3f)
+                )
+            }
         }
     }
 }
@@ -200,7 +221,7 @@ fun StudioHeroSection() {
             Text(
                 text = stringResource(R.string.eyebrow_privacy),
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFA4B29F)
+                color = StudioColors.TextSoft
             )
         }
 
@@ -223,7 +244,7 @@ fun StudioHeroSection() {
         Text(
             text = stringResource(R.string.hero_subtitle),
             style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF9BA79B),
+            color = StudioColors.TextMuted,
             modifier = Modifier.widthIn(max = 540.dp)
         )
 
@@ -273,7 +294,7 @@ private fun HeroFeaturePill(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
-                color = Color(0xFFC0C9BD)
+                color = StudioColors.TextSoft
             )
         }
     }
@@ -420,7 +441,7 @@ fun EmptyBatchCard() {
         Text(
             text = stringResource(R.string.empty_title),
             style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
-            color = Color(0xFFDCE4D8),
+            color = StudioColors.TextPrimary,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -439,6 +460,8 @@ fun BatchPhotoCard(
     index: Int,
     canRemove: Boolean,
     onRemove: () -> Unit,
+    isSelectedPreview: Boolean = false,
+    onSelectPreview: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -456,7 +479,18 @@ fun BatchPhotoCard(
             .aspectRatio(1f / 1.12f)
             .clip(RoundedCornerShape(12.dp))
             .background(StudioColors.CardBackground)
-            .border(1.dp, StudioColors.BorderLine, RoundedCornerShape(12.dp))
+            .border(
+                width = if (isSelectedPreview) 1.8.dp else 1.dp,
+                color = if (isSelectedPreview) StudioColors.AccentActiveBorder else StudioColors.BorderLine,
+                shape = RoundedCornerShape(12.dp)
+            )
+            .then(
+                if (onSelectPreview != null) {
+                    Modifier.clickable(onClick = onSelectPreview)
+                } else {
+                    Modifier
+                }
+            )
             .testTag("photo_card_${index + 1}")
     ) {
         AsyncImage(
@@ -652,7 +686,7 @@ fun FilterPresetSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF111812))
+                .background(StudioColors.SurfaceInset)
                 .border(1.dp, StudioColors.BorderLine, RoundedCornerShape(12.dp))
                 .clickable(enabled = enabled) { onFullResolutionChange(!fullResolution) }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -702,9 +736,9 @@ private fun FilterChipCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = if (selected) StudioColors.AccentTint else Color(0xFF111812)
+    val bgColor = if (selected) StudioColors.AccentTint else StudioColors.SurfaceInset
     val borderColor = if (selected) StudioColors.AccentActiveBorder else StudioColors.BorderLine
-    val textColor = if (selected) Color(0xFFF0F8E8) else Color(0xFFC5CFC2)
+    val textColor = if (selected) StudioColors.TextPrimary else StudioColors.TextSoft
 
     Column(
         modifier = modifier
@@ -863,8 +897,8 @@ fun ExportPanelCard(
                 shape = RoundedCornerShape(13.dp),
                 border = BorderStroke(1.dp, StudioColors.Accent.copy(alpha = 0.28f)),
                 colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = StudioColors.Accent.copy(alpha = 0.07f),
-                    contentColor = Color(0xFFE8F2DF)
+                    containerColor = StudioColors.Accent.copy(alpha = 0.08f),
+                    contentColor = StudioColors.TextPrimary
                 ),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                 modifier = Modifier
@@ -1018,8 +1052,7 @@ fun StudioToastBanner(
             border = BorderStroke(1.dp, StudioColors.Accent.copy(alpha = 0.25f)),
             shadowElevation = 8.dp,
             modifier = Modifier
-                .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 16.dp)
+                .padding(horizontal = 18.dp, vertical = 14.dp)
                 .clickable(onClick = onDismiss)
                 .testTag("studio_toast")
         ) {

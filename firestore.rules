@@ -1,0 +1,528 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'simmyt3r@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidAdjustments(data) {
+      return (!('exposure' in data) || (data.exposure is number && data.exposure >= -0.5 && data.exposure <= 0.5)) &&
+             (!('contrast' in data) || (data.contrast is number && data.contrast >= -0.4 && data.contrast <= 0.4)) &&
+             (!('warmth' in data) || (data.warmth is number && data.warmth >= -0.5 && data.warmth <= 0.5)) &&
+             (!('saturation' in data) || (data.saturation is number && data.saturation >= -0.5 && data.saturation <= 0.5)) &&
+             (!('vignette' in data) || (data.vignette is number && data.vignette >= 0.0 && data.vignette <= 0.8));
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.email is string && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('lastPaymentReference' in data) || data.lastPaymentReference == null || (data.lastPaymentReference is string && isValidId(data.lastPaymentReference))) &&
+             (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'cancelled', 'past_due']) &&
+             (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended']) &&
+             (!('autoRenewEnabled' in data) || data.autoRenewEnabled is bool) &&
+             (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt == null || data.subscriptionExpiresAt is timestamp) &&
+             (!('referralCode' in data) || data.referralCode == null || (data.referralCode is string && data.referralCode.size() >= 6 && data.referralCode.size() <= 20 && data.referralCode.matches('^[A-Z0-9]+$'))) &&
+             (!('referredByUid' in data) || data.referredByUid == null || (data.referredByUid is string && isValidId(data.referredByUid))) &&
+             (!('referredByCode' in data) || data.referredByCode == null || (data.referredByCode is string && data.referredByCode.size() >= 6 && data.referredByCode.size() <= 20)) &&
+             (!('referralCount' in data) || (data.referralCount is int && data.referralCount >= 0 && data.referralCount <= 1000000)) &&
+             (!('referralQualified' in data) || data.referralQualified is bool) &&
+             (!('lifetimeAccess' in data) || data.lifetimeAccess is bool) &&
+             (!('lifetimeSource' in data) || data.lifetimeSource == null || data.lifetimeSource in ['referral_100', 'admin_grant']) &&
+             data.tier in ['free', 'padi', 'family', 'royal'] &&
+             data.billingCycle in ['monthly', 'yearly'] &&
+             data.weeklyUsedCount is int && data.weeklyUsedCount >= 0 && data.weeklyUsedCount <= 100000 &&
+             data.weekStartedAt is timestamp && data.weekStartedAt <= request.time &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidHistoryEntry(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.filterName in ['Original', 'Warm', 'Cool', 'Mono', 'Vintage', 'Vivid', 'Bright'] &&
+             data.strengthPercent is int && data.strengthPercent >= 0 && data.strengthPercent <= 100 &&
+             isValidAdjustments(data) &&
+             (!('filenameTemplate' in data) || data.filenameTemplate in ['numbered', 'dated', 'custom_prefix']) &&
+             (!('watermarkEnabled' in data) || data.watermarkEnabled is bool) &&
+             data.photoCount is int && data.photoCount >= 1 && data.photoCount <= 500 &&
+             data.fullResolution is bool &&
+             data.exportAction in ['processed', 'gallery', 'zip'] &&
+             data.photoNames is list && data.photoNames.size() <= 50 &&
+             (data.photoNames.size() == 0 || data.photoNames[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedPreset(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.filterName in ['Original', 'Warm', 'Cool', 'Mono', 'Vintage', 'Vivid', 'Bright'] &&
+             data.strengthPercent is int && data.strengthPercent >= 0 && data.strengthPercent <= 100 &&
+             data.exposure is number && data.exposure >= -0.5 && data.exposure <= 0.5 &&
+             data.contrast is number && data.contrast >= -0.4 && data.contrast <= 0.4 &&
+             data.warmth is number && data.warmth >= -0.5 && data.warmth <= 0.5 &&
+             data.saturation is number && data.saturation >= -0.5 && data.saturation <= 0.5 &&
+             data.vignette is number && data.vignette >= 0.0 && data.vignette <= 0.8 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function matchesPlanAmountKobo(tier, cycle, amountKobo) {
+      return (tier == 'padi' && ((cycle == 'monthly' && amountKobo == 15000) || (cycle == 'yearly' && amountKobo == 167400))) ||
+             (tier == 'family' && ((cycle == 'monthly' && amountKobo == 30000) || (cycle == 'yearly' && amountKobo == 334800))) ||
+             (tier == 'royal' && ((cycle == 'monthly' && amountKobo == 100000) || (cycle == 'yearly' && amountKobo == 1116000)));
+    }
+
+    function isValidPaymentReceipt(data, paymentId) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.reference is string && isValidId(data.reference) && data.reference == paymentId &&
+             data.tier in ['padi', 'family', 'royal'] &&
+             data.billingCycle in ['monthly', 'yearly'] &&
+             data.amountKobo is int && matchesPlanAmountKobo(data.tier, data.billingCycle, data.amountKobo) &&
+             data.currency == 'NGN' &&
+             data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 40 &&
+             data.status == 'success' &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAdminMember(data, adminUid) {
+      return data.userId is string && isValidId(data.userId) && data.userId == adminUid &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.grantedByUid is string && isValidId(data.grantedByUid) &&
+             data.grantedByEmail is string && data.grantedByEmail.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.adminUid is string && isValidId(data.adminUid) &&
+             data.adminEmail is string && data.adminEmail.size() <= 200 &&
+             data.action in ['plan_updated', 'quota_reset', 'renewal_toggled', 'status_changed', 'admin_granted', 'admin_revoked', 'config_updated', 'lifetime_granted', 'lifetime_revoked'] &&
+             data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 128 &&
+             data.targetEmail is string && data.targetEmail.size() <= 200 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 280 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAppConfig(data) {
+      return data.announcementText is string && data.announcementText.size() <= 180 &&
+             data.maintenanceMode is bool &&
+             data.updatedByUid is string && isValidId(data.updatedByUid) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReferralCodeDoc(data, code) {
+      return data.code is string && data.code == code &&
+             data.code.size() >= 6 && data.code.size() <= 20 && data.code.matches('^[A-Z0-9]+$') &&
+             data.userId is string && isValidId(data.userId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidReferralClaim(data, referredUid) {
+      return data.referredUid is string && isValidId(data.referredUid) && data.referredUid == referredUid &&
+             data.referredEmail is string && data.referredEmail.size() <= 200 &&
+             data.referredName is string && data.referredName.size() >= 1 && data.referredName.size() <= 100 &&
+             data.referrerUid is string && isValidId(data.referrerUid) && data.referrerUid != referredUid &&
+             data.referralCode is string && data.referralCode.size() >= 6 && data.referralCode.size() <= 20 && data.referralCode.matches('^[A-Z0-9]+$') &&
+             data.status in ['pending', 'subscribed'] &&
+             (!('subscribedTier' in data) || data.subscribedTier == null || data.subscribedTier in ['padi', 'family', 'royal']) &&
+             (!('qualifiedAt' in data) || data.qualifiedAt == null || (data.qualifiedAt is timestamp && data.qualifiedAt <= request.time)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(adminUid) &&
+                       incoming().grantedByUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'email', 'displayName', 'grantedByUid', 'grantedByEmail', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'grantedByUid', 'grantedByEmail', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminMember(incoming(), adminUid);
+
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       incoming().adminUid == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'adminUid', 'adminEmail', 'action', 'targetUserId', 'targetEmail', 'summary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'adminUid', 'adminEmail', 'action', 'targetUserId', 'targetEmail', 'summary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAuditLog(incoming());
+
+      allow update, delete: if false;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && configId == 'global';
+      allow list: if false;
+
+      allow create, update: if isAdmin() &&
+                               configId == 'global' &&
+                               incoming().updatedByUid == request.auth.uid &&
+                               incoming().keys().hasAll([
+                                 'announcementText', 'maintenanceMode', 'updatedByUid', 'updatedAt'
+                               ]) &&
+                               incoming().keys().hasOnly([
+                                 'announcementText', 'maintenanceMode', 'updatedByUid', 'updatedAt'
+                               ]) &&
+                               isValidAppConfig(incoming());
+
+      allow delete: if false;
+    }
+
+    match /referral_codes/{code} {
+      allow get: if isSignedIn() && code.size() >= 6 && code.size() <= 20 && code.matches('^[A-Z0-9]+$');
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['code', 'userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['code', 'userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       isValidReferralCodeDoc(incoming(), code);
+
+      allow update, delete: if false;
+    }
+
+    match /referrals/{referredUid} {
+      allow get: if isSignedIn() && isValidId(referredUid) &&
+                    (request.auth.uid == referredUid || existing().referrerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (existing().referrerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(referredUid) &&
+                       request.auth.uid == referredUid &&
+                       incoming().referredUid == request.auth.uid &&
+                       incoming().referrerUid != request.auth.uid &&
+                       exists(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)) &&
+                       get(/databases/$(database)/documents/referral_codes/$(incoming().referralCode)).data.userId == incoming().referrerUid &&
+                       (!('referredByUid' in get(/databases/$(database)/documents/users/$(referredUid)).data) ||
+                        get(/databases/$(database)/documents/users/$(referredUid)).data.referredByUid == null) &&
+                       incoming().keys().hasAll(['referredUid', 'referredEmail', 'referredName', 'referrerUid', 'referralCode', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['referredUid', 'referredEmail', 'referredName', 'referrerUid', 'referralCode', 'status', 'subscribedTier', 'qualifiedAt', 'createdAt', 'updatedAt']) &&
+                       isValidReferralClaim(incoming(), referredUid) &&
+                       (
+                         (
+                           incoming().status == 'pending' &&
+                           (!('subscribedTier' in incoming()) || incoming().subscribedTier == null) &&
+                           (!('qualifiedAt' in incoming()) || incoming().qualifiedAt == null)
+                         ) ||
+                         (
+                           incoming().status == 'subscribed' &&
+                           incoming().subscribedTier in ['padi', 'family', 'royal'] &&
+                           incoming().qualifiedAt is timestamp &&
+                           getAfter(/databases/$(database)/documents/users/$(referredUid)).data.tier in ['padi', 'family', 'royal'] &&
+                           getAfter(/databases/$(database)/documents/users/$(referredUid)).data.referralQualified == true
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(referredUid) &&
+                       existing().status == 'pending' &&
+                       incoming().status == 'subscribed' &&
+                       incoming().referredUid == existing().referredUid &&
+                       incoming().referredEmail == existing().referredEmail &&
+                       incoming().referredName == existing().referredName &&
+                       incoming().referrerUid == existing().referrerUid &&
+                       incoming().referralCode == existing().referralCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().subscribedTier in ['padi', 'family', 'royal'] &&
+                       incoming().qualifiedAt is timestamp &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'subscribedTier', 'qualifiedAt', 'updatedAt']) &&
+                       isValidReferralClaim(incoming(), referredUid) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid == referredUid &&
+                           getAfter(/databases/$(database)/documents/users/$(referredUid)).data.tier in ['padi', 'family', 'royal'] &&
+                           getAfter(/databases/$(database)/documents/users/$(referredUid)).data.referralQualified == true
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    function hasValidReferralClaimAfter(userId, inc, ext) {
+      let afterRef = getAfter(/databases/$(database)/documents/referrals/$(userId)).data;
+      return afterRef.referrerUid == inc.referredByUid &&
+             (
+               (inc.referralQualified == false && afterRef.status == 'pending') ||
+               (
+                 inc.referralQualified == true &&
+                 ext.tier in ['padi', 'family', 'royal'] &&
+                 ext.subscriptionStatus == 'active' &&
+                 afterRef.status == 'subscribed'
+               )
+             );
+    }
+
+    function hasValidCrossUserReferralAfter(userId) {
+      let afterRef = getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data;
+      let afterUser = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      return afterRef.referrerUid == userId &&
+             afterRef.status == 'subscribed' &&
+             afterUser.tier in ['padi', 'family', 'royal'] &&
+             afterUser.referralQualified == true &&
+             (
+               !exists(/databases/$(database)/documents/referrals/$(request.auth.uid)) ||
+               get(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.status == 'pending'
+             );
+    }
+
+    function canOwnerUpdateUser(userId, changed, inc, ext) {
+      return request.auth.uid == userId &&
+             (!('accountStatus' in ext) || ext.accountStatus == 'active') &&
+             (
+               changed.hasOnly(['weeklyUsedCount', 'weekStartedAt', 'updatedAt']) ||
+               changed.hasOnly(['autoRenewEnabled', 'subscriptionStatus', 'updatedAt']) ||
+               changed.hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) ||
+               (
+                 inc.tier == 'free' &&
+                 changed.hasOnly(['tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled', 'subscriptionExpiresAt', 'updatedAt'])
+               ) ||
+               (
+                 changed.hasOnly(['referralCode', 'referralCount', 'lifetimeAccess', 'updatedAt']) &&
+                 (!('referralCode' in ext) || ext.referralCode == null || ext.referralCode == '') &&
+                 inc.referralCount == (('referralCount' in ext) ? ext.referralCount : 0) &&
+                 inc.lifetimeAccess == (('lifetimeAccess' in ext) ? ext.lifetimeAccess : false)
+               ) ||
+               (
+                 changed.hasOnly(['lifetimeAccess', 'lifetimeSource', 'updatedAt']) &&
+                 'referralCount' in ext &&
+                 ext.referralCount >= 100 &&
+                 inc.lifetimeAccess == true &&
+                 inc.lifetimeSource == 'referral_100'
+               ) ||
+               (
+                 changed.hasOnly([
+                   'tier', 'billingCycle', 'lastPaymentReference', 'subscriptionStatus',
+                   'autoRenewEnabled', 'subscriptionExpiresAt', 'referralQualified', 'updatedAt'
+                 ]) &&
+                 inc.tier in ['padi', 'family', 'royal'] &&
+                 'lastPaymentReference' in inc &&
+                 inc.lastPaymentReference is string &&
+                 inc.lastPaymentReference.size() >= 6 &&
+                 (
+                   !('referralQualified' in inc) ||
+                   inc.referralQualified == (('referralQualified' in ext) ? ext.referralQualified : false) ||
+                   (
+                     'referredByUid' in ext &&
+                     ext.referredByUid is string &&
+                     (!('referralQualified' in ext) || ext.referralQualified == false) &&
+                     inc.referralQualified == true &&
+                     getAfter(/databases/$(database)/documents/referrals/$(userId)).data.status == 'subscribed'
+                   )
+                 )
+               ) ||
+               (
+                 changed.hasOnly(['referredByUid', 'referredByCode', 'referralQualified', 'updatedAt']) &&
+                 (!('referredByUid' in ext) || ext.referredByUid == null) &&
+                 'referredByUid' in inc &&
+                 inc.referredByUid is string &&
+                 inc.referredByUid != userId &&
+                 hasValidReferralClaimAfter(userId, inc, ext)
+               ) ||
+               (
+                 changed.hasOnly(['referralQualified', 'updatedAt']) &&
+                 ext.tier in ['padi', 'family', 'royal'] &&
+                 ext.subscriptionStatus == 'active' &&
+                 'referredByUid' in ext &&
+                 ext.referredByUid is string &&
+                 (!('referralQualified' in ext) || ext.referralQualified == false) &&
+                 inc.referralQualified == true &&
+                 getAfter(/databases/$(database)/documents/referrals/$(userId)).data.status == 'subscribed'
+               )
+             );
+    }
+
+    function canUpdateUser(userId) {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      let changed = inc.diff(ext).affectedKeys();
+      return canOwnerUpdateUser(userId, changed, inc, ext) ||
+             (
+               request.auth.uid != userId &&
+               changed.hasOnly(['referralCount', 'updatedAt']) &&
+               inc.referralCount == (('referralCount' in ext) ? ext.referralCount + 1 : 1) &&
+               hasValidCrossUserReferralAfter(userId)
+             ) ||
+             (
+               changed.hasOnly([
+                 'tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled',
+                 'subscriptionExpiresAt', 'weeklyUsedCount', 'weekStartedAt',
+                 'accountStatus', 'lastPaymentReference', 'referralCount', 'referralQualified',
+                 'lifetimeAccess', 'lifetimeSource', 'updatedAt'
+               ]) &&
+               isAdmin()
+             );
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().tier == 'free' &&
+                       (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
+                       (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
+                       (!('referralQualified' in incoming()) || incoming().referralQualified == false) &&
+                       (!('lifetimeAccess' in incoming()) || incoming().lifetimeAccess == false) &&
+                       (!('lifetimeSource' in incoming()) || incoming().lifetimeSource == null) &&
+                       (!('referredByUid' in incoming()) || incoming().referredByUid == null) &&
+                       incoming().keys().hasAll([
+                         'userId', 'email', 'displayName', 'tier', 'billingCycle',
+                         'weeklyUsedCount', 'weekStartedAt', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'email', 'displayName', 'photoUrl', 'lastPaymentReference',
+                         'subscriptionStatus', 'accountStatus', 'autoRenewEnabled', 'subscriptionExpiresAt',
+                         'tier', 'billingCycle', 'weeklyUsedCount', 'weekStartedAt', 'createdAt', 'updatedAt',
+                         'referralCode', 'referredByUid', 'referredByCode', 'referralCount', 'referralQualified',
+                         'lifetimeAccess', 'lifetimeSource'
+                       ]) &&
+                       isValidUserAccount(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidUserAccount(incoming()) &&
+                       canUpdateUser(userId);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /history/{historyId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(historyId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(historyId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'filterName', 'strengthPercent', 'photoCount',
+                           'fullResolution', 'exportAction', 'photoNames', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'filterName', 'strengthPercent', 'exposure', 'contrast',
+                           'warmth', 'saturation', 'vignette', 'filenameTemplate', 'watermarkEnabled',
+                           'photoCount', 'fullResolution', 'exportAction', 'photoNames', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidHistoryEntry(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(historyId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidHistoryEntry(incoming()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['exportAction', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(historyId) && request.auth.uid == userId;
+      }
+
+      match /presets/{presetId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(presetId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(presetId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'filterName', 'strengthPercent',
+                           'exposure', 'contrast', 'warmth', 'saturation', 'vignette',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'filterName', 'strengthPercent',
+                           'exposure', 'contrast', 'warmth', 'saturation', 'vignette',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedPreset(incoming());
+
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(presetId) && request.auth.uid == userId;
+      }
+
+      match /payments/{paymentId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(paymentId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(paymentId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'reference', 'tier', 'billingCycle',
+                           'amountKobo', 'currency', 'channel', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'reference', 'tier', 'billingCycle',
+                           'amountKobo', 'currency', 'channel', 'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPaymentReceipt(incoming(), paymentId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

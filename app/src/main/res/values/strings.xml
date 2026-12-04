@@ -1,8 +1,10 @@
 <resources>
-    <string name="app_name">BatchFilter Studio</string>
-    <string name="brand_first">BatchFilter </string>
-    <string name="brand_second">Studio</string>
-    <string name="brand_caption">OFFLINE PHOTO EDITOR</string>
+    <string name="app_name">OvaAI</string>
+    <string name="brand_first">Ova</string>
+    <string name="brand_second">AI</string>
+    <string name="brand_caption">SILABS.COM.NG · PHOTO STUDIO</string>
+    <string name="logo_cd">SiLab and Co Technologies Ltd. logo</string>
+    <string name="brand_footer">SiLab &amp; Co. Technologies Ltd. · silabs.com.ng</string>
     <string name="clear_batch">Clear batch</string>
     <string name="eyebrow_privacy">YOUR PHOTOS STAY ON YOUR DEVICE</string>
     <string name="hero_title_line1">One look.</string>
@@ -42,7 +44,38 @@
 
     <string name="apply_button_format">Apply %1$s to %2$d photos</string>
     <string name="reapply_button_format">Reapply %1$s to %2$d photos</string>
-    <string name="privacy_note">Private by design. Editing happens on your phone. No account, upload, or internet connection is needed.</string>
+    <string name="privacy_note">OvaAI by SiLab &amp; Co. Technologies Ltd. (silabs.com.ng). Private by design — editing runs locally on your phone.</string>
     <string name="progress_default_detail">Photos are processed one at a time to keep memory use manageable.</string>
     <string name="share_chooser_title">Share edited photos</string>
+
+    <string name="nav_studio">Studio</string>
+    <string name="nav_tutorials">Learn AI</string>
+    <string name="nav_history">History</string>
+    <string name="nav_account">Account</string>
+
+    <string name="auth_cta_google">Continue with Google</string>
+    <string name="auth_subtitle">Sign up or sign in with Google to save your editing history, track your weekly photo allowance, earn referral rewards, and manage your OvaAI plan.</string>
+    <string name="sign_out">Sign out</string>
+    <string name="reuse_look">Reuse look</string>
+    <string name="history_empty_title">No batch history yet</string>
+    <string name="history_empty_subtitle">Apply a look in Studio and your processed batches will appear here.</string>
+    <string name="billing_preview_note">OvaAI plans are processed and verified via Paystack in Nigerian Naira (NGN) for SiLab &amp; Co. Technologies Ltd. Switching back to Free is immediate.</string>
+    <string name="paystack_backend_url" translatable="false"></string>
+    <string name="paystack_checkout_title">Paystack Checkout</string>
+    <string name="paystack_verify_cta">Verify payment</string>
+    <string name="paystack_key_missing_title">Paystack key or backend URL required</string>
+    <string name="paystack_key_missing_body">Deploy the Paystack Cloud Function URL or add PAYSTACK_SECRET_KEY in AI Studio Secrets.</string>
+    <string name="live_preview_title">Live before / after</string>
+    <string name="live_preview_hint">Drag the divider to compare original vs look</string>
+    <string name="fine_tune_title">Fine-tune look</string>
+    <string name="save_look_cta">Save look</string>
+    <string name="saved_looks_title">Your saved looks</string>
+    <string name="export_options_title">Export template &amp; watermark</string>
+    <string name="share_look_recipe">Share recipe</string>
+    <string name="nav_admin">Admin</string>
+    <string name="admin_kicker">SILABS.COM.NG · OVAAI OPERATIONS CONSOLE</string>
+    <string name="admin_title">Admin Dashboard</string>
+    <string name="admin_verified_badge">VERIFIED ADMIN</string>
+    <string name="account_suspended_banner">This account is suspended. Batch processing is disabled until an administrator reactivates your account.</string>
+    <string name="maintenance_mode_banner">OvaAI maintenance mode is active. Batch exports are temporarily paused.</string>
 </resources>

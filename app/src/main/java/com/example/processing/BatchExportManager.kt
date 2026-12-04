@@ -26,7 +26,7 @@ data class GallerySaveSummary(
 class BatchExportManager(private val context: Context) {
 
     companion object {
-        const val ALBUM_NAME = "BatchFilter Studio"
+        const val ALBUM_NAME = "OvaAI"
     }
 
     suspend fun saveToGallery(
@@ -107,7 +107,7 @@ class BatchExportManager(private val context: Context) {
         outputDir.listFiles { file -> file.extension.equals("zip", ignoreCase = true) }
             ?.forEach { it.delete() }
 
-        val zipFile = File(outputDir, "BatchFilter-Studio-${System.currentTimeMillis()}.zip")
+        val zipFile = File(outputDir, "OvaAI-${System.currentTimeMillis()}.zip")
         val buffer = ByteArray(32 * 1024)
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zipOut ->
@@ -133,5 +133,44 @@ class BatchExportManager(private val context: Context) {
             "${context.packageName}.fileprovider",
             zipFile
         )
+    }
+
+    suspend fun saveHistoryThumbnail(sourceFile: File, historyId: String): File? = withContext(Dispatchers.IO) {
+        if (!sourceFile.exists() || historyId.isBlank()) return@withContext null
+        try {
+            val thumbsDir = File(context.filesDir, "history_thumbs").apply { if (!exists()) mkdirs() }
+            val destFile = File(thumbsDir, "$historyId.jpg")
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            val maxDim = kotlin.math.max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxDim / (sample * 2) >= 240) {
+                sample *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = android.graphics.BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts)
+                ?: return@withContext null
+            try {
+                FileOutputStream(destFile).use { fos ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 82, fos)
+                }
+            } finally {
+                bmp.recycle()
+            }
+            destFile
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun historyThumbnailFile(historyId: String): File =
+        File(File(context.filesDir, "history_thumbs"), "$historyId.jpg")
+
+    fun deleteHistoryThumbnail(historyId: String) {
+        if (historyId.isBlank()) return
+        try {
+            historyThumbnailFile(historyId).delete()
+        } catch (_: Throwable) {
+        }
     }
 }

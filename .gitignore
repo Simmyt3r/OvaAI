@@ -1,0 +1,8 @@
+*.iml
+.gradle
+.idea
+build/
+local.properties
+*-debug.log
+.DS_Store
+.env
