@@ -1,6 +1,7 @@
 package com.example.paystack
 
 import androidx.annotation.Keep
+import com.google.gson.JsonElement
 import com.google.gson.annotations.SerializedName
 import retrofit2.Response
 import retrofit2.http.Body
@@ -47,7 +48,8 @@ data class PaystackVerifyData(
     @SerializedName("amount") val amount: Long?,
     @SerializedName("currency") val currency: String?,
     @SerializedName("channel") val channel: String?,
-    @SerializedName("gateway_response") val gatewayResponse: String?
+    @SerializedName("gateway_response") val gatewayResponse: String?,
+    @SerializedName("metadata") val metadata: JsonElement? = null
 )
 
 @Keep

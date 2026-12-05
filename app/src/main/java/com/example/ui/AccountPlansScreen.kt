@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Share
@@ -44,6 +46,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -76,6 +80,7 @@ import com.example.model.ReferralClaim
 import com.example.model.SubscriptionTier
 import com.example.model.UiState
 import com.example.model.UserAccount
+import com.example.ui.theme.LocalThemeController
 import com.example.ui.theme.StudioColors
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -182,6 +187,10 @@ fun AccountPlansScreen(
                             account = account,
                             onSignOut = onSignOut
                         )
+                    }
+
+                    item(key = "appearance_card") {
+                        AppearanceThemeCard()
                     }
 
                     item(key = "quota_card") {
@@ -298,6 +307,81 @@ fun AccountPlansScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AppearanceThemeCard() {
+    val themeController = LocalThemeController.current
+    val isDark = themeController.isDark
+
+    StudioPanelCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = themeController.onToggle),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(StudioColors.AccentTint)
+                        .border(1.dp, StudioColors.AccentBorder, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isDark) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                        contentDescription = null,
+                        tint = if (isDark) StudioColors.Accent else StudioColors.ToolMidjourney,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "APPEARANCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioColors.TextKicker
+                    )
+                    Text(
+                        text = if (isDark) "Dark Studio Mode" else "Light Studio Mode",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioColors.TextPrimary
+                    )
+                    Text(
+                        text = if (isDark) {
+                            "Switch to bright daylight mode"
+                        } else {
+                            "Switch to deep midnight obsidian mode"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StudioColors.TextMuted
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            Switch(
+                checked = !isDark,
+                onCheckedChange = { themeController.onToggle() },
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = StudioColors.AccentOn,
+                    checkedTrackColor = StudioColors.Accent,
+                    uncheckedThumbColor = StudioColors.TextSoft,
+                    uncheckedTrackColor = StudioColors.CountPillBg,
+                    uncheckedBorderColor = StudioColors.BorderLine
+                ),
+                modifier = Modifier.testTag("account_theme_switch")
+            )
         }
     }
 }

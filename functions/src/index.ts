@@ -23,6 +23,14 @@ const PLAN_PRICES_KOBO: Record<PaidTier, Record<BillingCycle, number>> = {
 };
 
 const SAFE_REF_REGEX = /^[a-zA-Z0-9_\-]{6,128}$/;
+const SAFE_UID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
+const SAFE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+class HttpError extends Error {
+  constructor(public readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
 
 function isPaidTier(value: unknown): value is PaidTier {
   return value === "padi" || value === "family" || value === "royal";
@@ -32,13 +40,35 @@ function isBillingCycle(value: unknown): value is BillingCycle {
   return value === "monthly" || value === "yearly";
 }
 
+function isSafeUid(value: unknown): value is string {
+  return typeof value === "string" && SAFE_UID_REGEX.test(value);
+}
+
 async function requireFirebaseUser(authHeader: string | undefined): Promise<{ uid: string; email?: string }> {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    throw new Error("Missing Firebase Bearer token.");
+    throw new HttpError(401, "Missing Firebase Bearer token.");
   }
   const token = authHeader.slice("Bearer ".length).trim();
-  const decoded = await adminAuth.verifyIdToken(token);
-  return { uid: decoded.uid, email: decoded.email };
+  if (!token) {
+    throw new HttpError(401, "Empty Firebase Bearer token.");
+  }
+  try {
+    const decoded = await adminAuth.verifyIdToken(token);
+    if (!isSafeUid(decoded.uid)) {
+      throw new HttpError(401, "Invalid user identity.");
+    }
+    return { uid: decoded.uid, email: decoded.email };
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(401, "Invalid or expired Firebase ID token.");
+  }
+}
+
+async function assertActiveAccount(uid: string): Promise<void> {
+  const userSnap = await db.collection("users").doc(uid).get();
+  if (userSnap.exists && userSnap.data()?.accountStatus === "suspended") {
+    throw new HttpError(403, "Your account is suspended. Contact an administrator.");
+  }
 }
 
 function computeExpiryTimestamp(cycle: BillingCycle): Timestamp {
@@ -55,27 +85,63 @@ async function activatePaidSubscription(params: {
   channel: string;
 }): Promise<void> {
   const { uid, tier, cycle, reference, amountKobo, channel } = params;
+  if (!isSafeUid(uid) || !SAFE_REF_REGEX.test(reference)) {
+    throw new HttpError(400, "Invalid account or transaction reference.");
+  }
+
   const userRef = db.collection("users").doc(uid);
   const paymentRef = userRef.collection("payments").doc(reference);
-  const existingReceipt = await paymentRef.get();
+  const referralRef = db.collection("referrals").doc(uid);
+
+  const [existingReceipt, userSnap, referralSnap] = await Promise.all([
+    paymentRef.get(),
+    userRef.get(),
+    referralRef.get(),
+  ]);
   if (existingReceipt.exists) {
     return;
   }
 
   const batch = db.batch();
-  batch.set(
-    userRef,
-    {
-      tier,
-      billingCycle: cycle,
-      lastPaymentReference: reference,
-      subscriptionStatus: "active",
-      autoRenewEnabled: true,
-      subscriptionExpiresAt: computeExpiryTimestamp(cycle),
-      updatedAt: FieldValue.serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const userUpdates: Record<string, unknown> = {
+    tier,
+    billingCycle: cycle,
+    lastPaymentReference: reference,
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    subscriptionExpiresAt: computeExpiryTimestamp(cycle),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
+
+  if (referralSnap.exists) {
+    const referralData = referralSnap.data();
+    const referrerUid = referralData?.referrerUid;
+    const alreadyQualified = userSnap.data()?.referralQualified === true;
+    if (
+      referralData?.status === "pending" &&
+      isSafeUid(referrerUid) &&
+      referrerUid !== uid &&
+      !alreadyQualified
+    ) {
+      userUpdates.referralQualified = true;
+      batch.update(referralRef, {
+        status: "subscribed",
+        subscribedTier: tier,
+        qualifiedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      batch.set(
+        db.collection("users").doc(referrerUid),
+        {
+          referralCount: FieldValue.increment(1),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  batch.set(userRef, userUpdates, { merge: true });
   batch.set(paymentRef, {
     userId: uid,
     reference,
@@ -101,14 +167,16 @@ export const initializePaystackCheckout = onRequest(
 
     try {
       const caller = await requireFirebaseUser(req.headers.authorization);
+      await assertActiveAccount(caller.uid);
+
       const { tier, billingCycle, email } = req.body ?? {};
       if (!isPaidTier(tier) || !isBillingCycle(billingCycle)) {
         res.status(400).json({ error: "Invalid tier or billing cycle." });
         return;
       }
 
-      const payerEmail = typeof email === "string" && email.includes("@") ? email.trim() : caller.email;
-      if (!payerEmail) {
+      const rawEmail = typeof email === "string" ? email.trim() : caller.email?.trim() ?? "";
+      if (!rawEmail || rawEmail.length > 200 || !SAFE_EMAIL_REGEX.test(rawEmail)) {
         res.status(400).json({ error: "A valid email address is required." });
         return;
       }
@@ -118,7 +186,7 @@ export const initializePaystackCheckout = onRequest(
       const optionalPlanCode = process.env[`PAYSTACK_PLAN_${tier.toUpperCase()}_${billingCycle.toUpperCase()}`];
 
       const payload: Record<string, unknown> = {
-        email: payerEmail,
+        email: rawEmail,
         amount: amountKobo,
         currency: "NGN",
         reference,
@@ -160,8 +228,11 @@ export const initializePaystackCheckout = onRequest(
         amountKobo,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Unauthorized";
-      res.status(401).json({ error: message });
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Unable to initialize Paystack checkout." });
     }
   }
 );
@@ -176,6 +247,8 @@ export const verifyPaystackPayment = onRequest(
 
     try {
       const caller = await requireFirebaseUser(req.headers.authorization);
+      await assertActiveAccount(caller.uid);
+
       const { reference, tier, billingCycle } = req.body ?? {};
       if (
         typeof reference !== "string" ||
@@ -206,7 +279,7 @@ export const verifyPaystackPayment = onRequest(
           currency?: string;
           reference?: string;
           channel?: string;
-          metadata?: { user_id?: string };
+          metadata?: { user_id?: unknown; tier?: unknown; billing_cycle?: unknown };
         };
       };
 
@@ -221,8 +294,16 @@ export const verifyPaystackPayment = onRequest(
         return;
       }
 
-      if (tx.metadata?.user_id && tx.metadata.user_id !== caller.uid) {
+      if (!isSafeUid(tx.metadata?.user_id) || tx.metadata.user_id !== caller.uid) {
         res.status(403).json({ error: "Transaction does not belong to the signed-in user." });
+        return;
+      }
+
+      if (
+        (tx.metadata?.tier !== undefined && tx.metadata.tier !== tier) ||
+        (tx.metadata?.billing_cycle !== undefined && tx.metadata.billing_cycle !== billingCycle)
+      ) {
+        res.status(400).json({ error: "Transaction plan metadata mismatch." });
         return;
       }
 
@@ -243,8 +324,11 @@ export const verifyPaystackPayment = onRequest(
         status: "success",
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Verification failed";
-      res.status(401).json({ error: message });
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: "Payment verification failed." });
     }
   }
 );
@@ -282,16 +366,16 @@ export const paystackWebhook = onRequest(
         amount?: number;
         currency?: string;
         channel?: string;
-        metadata?: { user_id?: string; tier?: unknown; billing_cycle?: unknown };
+        metadata?: { user_id?: unknown; tier?: unknown; billing_cycle?: unknown };
       };
     };
 
     const data = event.data;
+    const uid = data?.metadata?.user_id;
     if (event.event === "charge.success" && data?.reference && SAFE_REF_REGEX.test(data.reference)) {
-      const uid = data.metadata?.user_id;
       const tier = data.metadata?.tier;
       const cycle = data.metadata?.billing_cycle;
-      if (uid && isPaidTier(tier) && isBillingCycle(cycle)) {
+      if (isSafeUid(uid) && isPaidTier(tier) && isBillingCycle(cycle)) {
         const expectedKobo = PLAN_PRICES_KOBO[tier][cycle];
         if (data.currency === "NGN" && (data.amount ?? 0) >= expectedKobo) {
           await activatePaidSubscription({
@@ -304,8 +388,8 @@ export const paystackWebhook = onRequest(
           });
         }
       }
-    } else if (event.event === "subscription.disable" && data?.metadata?.user_id) {
-      await db.collection("users").doc(data.metadata.user_id).set(
+    } else if (event.event === "subscription.disable" && isSafeUid(uid)) {
+      await db.collection("users").doc(uid).set(
         {
           autoRenewEnabled: false,
           subscriptionStatus: "cancelled",
@@ -313,8 +397,8 @@ export const paystackWebhook = onRequest(
         },
         { merge: true }
       );
-    } else if (event.event === "invoice.payment_failed" && data?.metadata?.user_id) {
-      await db.collection("users").doc(data.metadata.user_id).set(
+    } else if (event.event === "invoice.payment_failed" && isSafeUid(uid)) {
+      await db.collection("users").doc(uid).set(
         {
           subscriptionStatus: "past_due",
           updatedAt: FieldValue.serverTimestamp(),
@@ -335,6 +419,8 @@ export const updateSubscriptionRenewal = onRequest(async (req, res) => {
 
   try {
     const caller = await requireFirebaseUser(req.headers.authorization);
+    await assertActiveAccount(caller.uid);
+
     const { autoRenewEnabled } = req.body ?? {};
     if (typeof autoRenewEnabled !== "boolean") {
       res.status(400).json({ error: "autoRenewEnabled boolean is required." });
@@ -349,7 +435,10 @@ export const updateSubscriptionRenewal = onRequest(async (req, res) => {
 
     res.json({ ok: true, autoRenewEnabled });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unauthorized";
-    res.status(401).json({ error: message });
+    if (err instanceof HttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Unable to update subscription renewal." });
   }
 });

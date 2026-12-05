@@ -24,11 +24,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +46,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -73,18 +76,26 @@ import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.auth.signOut
 import com.example.data.StudioRepository
+import com.example.model.AiTutorialsCatalog
+import com.example.model.UiState
 import com.example.paystack.PaystackRepository
 import com.example.processing.BatchExportManager
+import com.example.processing.CertificateExporter
 import com.example.processing.PhotoFilterEngine
+import com.example.processing.TutorialProgressStore
 import com.example.ui.AccountPlansScreen
 import com.example.ui.AdminDashboardScreen
 import com.example.ui.AuthScreen
 import com.example.ui.BatchStudioScreen
+import com.example.ui.CertificatesScreen
 import com.example.ui.HistoryScreen
 import com.example.ui.StudioToastBanner
 import com.example.ui.TutorialsScreen
 import com.example.ui.theme.BatchFilterStudioTheme
+import com.example.ui.theme.DarkStudioPalette
+import com.example.ui.theme.LightStudioPalette
 import com.example.ui.theme.StudioColors
+import com.example.ui.theme.ThemePreferenceStore
 import com.example.viewmodel.AdminViewModel
 import com.example.viewmodel.BatchFilterViewModel
 import com.google.firebase.Firebase
@@ -101,21 +112,79 @@ private enum class StudioTab(
 ) {
     Studio(R.string.nav_studio, Icons.Rounded.AutoAwesome, "nav_tab_studio"),
     Tutorials(R.string.nav_tutorials, Icons.Rounded.School, "nav_tab_tutorials"),
+    Certificates(R.string.nav_certificates, Icons.Rounded.WorkspacePremium, "nav_tab_certificates"),
     History(R.string.nav_history, Icons.Rounded.History, "nav_tab_history"),
     Account(R.string.nav_account, Icons.Rounded.Person, "nav_tab_account"),
     Admin(R.string.nav_admin, Icons.Rounded.AdminPanelSettings, "nav_tab_admin")
 }
 
+private enum class GuestTab(
+    val label: String,
+    val icon: ImageVector,
+    val tag: String
+) {
+    SignIn("Sign In", Icons.Rounded.AccountCircle, "guest_tab_signin"),
+    LearnAi("Learn AI", Icons.Rounded.School, "guest_tab_tutorials")
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val themeStore = ThemePreferenceStore(applicationContext)
+        val initialDark = themeStore.isDarkTheme(defaultDark = true)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(StudioColors.Background.toArgb()),
-            navigationBarStyle = SystemBarStyle.dark(StudioColors.Background.toArgb())
+            statusBarStyle = if (initialDark) {
+                SystemBarStyle.dark(DarkStudioPalette.Background.toArgb())
+            } else {
+                SystemBarStyle.light(
+                    LightStudioPalette.Background.toArgb(),
+                    LightStudioPalette.Background.toArgb()
+                )
+            },
+            navigationBarStyle = if (initialDark) {
+                SystemBarStyle.dark(DarkStudioPalette.Background.toArgb())
+            } else {
+                SystemBarStyle.light(
+                    LightStudioPalette.Background.toArgb(),
+                    LightStudioPalette.Background.toArgb()
+                )
+            }
         )
 
         setContent {
-            BatchFilterStudioTheme {
+            var isDarkTheme by rememberSaveable { mutableStateOf(initialDark) }
+            val toggleTheme: () -> Unit = {
+                val next = !isDarkTheme
+                isDarkTheme = next
+                themeStore.setDarkTheme(next)
+            }
+
+            DisposableEffect(isDarkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(DarkStudioPalette.Background.toArgb())
+                    } else {
+                        SystemBarStyle.light(
+                            LightStudioPalette.Background.toArgb(),
+                            LightStudioPalette.Background.toArgb()
+                        )
+                    },
+                    navigationBarStyle = if (isDarkTheme) {
+                        SystemBarStyle.dark(DarkStudioPalette.Background.toArgb())
+                    } else {
+                        SystemBarStyle.light(
+                            LightStudioPalette.Background.toArgb(),
+                            LightStudioPalette.Background.toArgb()
+                        )
+                    }
+                )
+                onDispose {}
+            }
+
+            BatchFilterStudioTheme(
+                darkTheme = isDarkTheme,
+                onToggleTheme = toggleTheme
+            ) {
                 AppRoot()
             }
         }
@@ -125,7 +194,21 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot() {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val progressStore = remember(appContext) { TutorialProgressStore(appContext) }
+    val certificateExporter = remember(appContext) { CertificateExporter(appContext) }
+
+    var completedToolIds by remember {
+        mutableStateOf(progressStore.getCompletedToolIds())
+    }
+    var openCertificatesAfterSignIn by rememberSaveable { mutableStateOf(false) }
+
+    val toggleToolCompleted: (String) -> Unit = { toolId ->
+        val nextCompleted = !completedToolIds.contains(toolId)
+        completedToolIds = progressStore.setToolCompleted(toolId, nextCompleted)
+    }
+
     val currentUser by Firebase.auth
         .authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
@@ -142,13 +225,158 @@ private fun AppRoot() {
 
     val signedInUser = currentUser
     if (signedInUser == null) {
-        AuthScreen(onAuthSuccess = {})
+        GuestLearningShell(
+            completedToolIds = completedToolIds,
+            onToggleToolCompleted = toggleToolCompleted,
+            onSignInFromCertificate = {
+                openCertificatesAfterSignIn = true
+            }
+        )
     } else {
         key(signedInUser.uid) {
+            val initialTab = if (openCertificatesAfterSignIn) {
+                StudioTab.Certificates
+            } else {
+                StudioTab.Studio
+            }
+            LaunchedEffect(signedInUser.uid) {
+                if (openCertificatesAfterSignIn) {
+                    openCertificatesAfterSignIn = false
+                }
+            }
             AuthenticatedStudioShell(
                 user = signedInUser,
-                credentialManager = credentialManager
+                credentialManager = credentialManager,
+                initialTab = initialTab,
+                completedToolIds = completedToolIds,
+                progressStore = progressStore,
+                certificateExporter = certificateExporter,
+                onToggleToolCompleted = toggleToolCompleted
             )
+        }
+    }
+}
+
+@Composable
+private fun GuestLearningShell(
+    completedToolIds: Set<String>,
+    onToggleToolCompleted: (String) -> Unit,
+    onSignInFromCertificate: () -> Unit
+) {
+    val context = LocalContext.current
+    var guestTab by rememberSaveable { mutableStateOf(GuestTab.SignIn) }
+    var guestToast by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(guestToast) {
+        if (guestToast != null) {
+            delay(2800L)
+            guestToast = null
+        }
+    }
+
+    BackHandler(enabled = guestTab != GuestTab.SignIn) {
+        guestTab = GuestTab.SignIn
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(StudioColors.Background)
+    ) {
+        val useNavigationRail = maxWidth >= 840.dp
+
+        Scaffold(
+            containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing,
+            bottomBar = {
+                if (!useNavigationRail) {
+                    GuestBottomNavigationBar(
+                        currentTab = guestTab,
+                        onTabSelected = { guestTab = it }
+                    )
+                }
+            }
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                StudioColors.TopGlow,
+                                StudioColors.Background.copy(alpha = 0f)
+                            ),
+                            endY = 760f
+                        )
+                    )
+                    .padding(innerPadding)
+            ) {
+                if (useNavigationRail) {
+                    GuestNavigationRail(
+                        currentTab = guestTab,
+                        onTabSelected = { guestTab = it }
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                ) {
+                    when (guestTab) {
+                        GuestTab.SignIn -> {
+                            AuthScreen(
+                                onAuthSuccess = {},
+                                onExploreTutorials = { guestTab = GuestTab.LearnAi },
+                                useEmbeddedContainer = true
+                            )
+                        }
+
+                        GuestTab.LearnAi -> {
+                            TutorialsScreen(
+                                isSignedIn = false,
+                                completedToolIds = completedToolIds,
+                                certificateData = null,
+                                isExportingCertificate = false,
+                                onToggleToolCompleted = onToggleToolCompleted,
+                                onRequestSignIn = {
+                                    onSignInFromCertificate()
+                                    guestTab = GuestTab.SignIn
+                                },
+                                onDownloadCertificatePdf = {
+                                    onSignInFromCertificate()
+                                    guestTab = GuestTab.SignIn
+                                },
+                                onSaveCertificatePng = {
+                                    onSignInFromCertificate()
+                                    guestTab = GuestTab.SignIn
+                                },
+                                onShareCertificatePdf = {
+                                    onSignInFromCertificate()
+                                    guestTab = GuestTab.SignIn
+                                },
+                                onCopyPromptSuccess = { msg -> guestToast = msg },
+                                onSharePrompt = { subject, promptText ->
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, subject)
+                                        putExtra(Intent.EXTRA_TEXT, promptText)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Share AI prompt")
+                                    )
+                                }
+                            )
+                        }
+                    }
+
+                    StudioToastBanner(
+                        message = guestToast,
+                        onDismiss = { guestToast = null },
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
         }
     }
 }
@@ -156,7 +384,12 @@ private fun AppRoot() {
 @Composable
 private fun AuthenticatedStudioShell(
     user: FirebaseUser,
-    credentialManager: CredentialManager
+    credentialManager: CredentialManager,
+    initialTab: StudioTab,
+    completedToolIds: Set<String>,
+    progressStore: TutorialProgressStore,
+    certificateExporter: CertificateExporter,
+    onToggleToolCompleted: (String) -> Unit
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
@@ -225,7 +458,63 @@ private fun AuthenticatedStudioShell(
     val isClaimingReferral by viewModel.isClaimingReferral.collectAsStateWithLifecycle()
     val paystackCheckoutState by viewModel.paystackCheckoutState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
-    var currentTab by rememberSaveable { mutableStateOf(StudioTab.Studio) }
+    var currentTab by rememberSaveable { mutableStateOf(initialTab) }
+    var requestedTutorialToolId by rememberSaveable { mutableStateOf<String?>(null) }
+    var isExportingCertificate by remember { mutableStateOf(false) }
+    var exportingModuleId by remember { mutableStateOf<String?>(null) }
+
+    val accountData = (accountState as? UiState.Success)?.data
+    val recipientName = remember(accountData?.displayName, user.displayName) {
+        accountData?.displayName?.takeIf { it.isNotBlank() }
+            ?: user.displayName?.takeIf { it.isNotBlank() }
+            ?: "OvaAI Creator"
+    }
+    val recipientEmail = remember(accountData?.email, user.email) {
+        accountData?.email?.takeIf { it.isNotBlank() } ?: user.email.orEmpty()
+    }
+    val certificateData = remember(user.uid, recipientName, recipientEmail) {
+        progressStore.buildCertificateData(
+            userId = user.uid,
+            displayName = recipientName,
+            email = recipientEmail
+        )
+    }
+    val completedModuleCertificates = remember(
+        user.uid,
+        recipientName,
+        recipientEmail,
+        completedToolIds
+    ) {
+        AiTutorialsCatalog.toolTutorials
+            .filter { completedToolIds.contains(it.id) }
+            .map { tool ->
+                progressStore.buildModuleCertificate(
+                    tool = tool,
+                    userId = user.uid,
+                    displayName = recipientName,
+                    email = recipientEmail
+                )
+            }
+    }
+    val masterCertificate = remember(
+        user.uid,
+        recipientName,
+        recipientEmail,
+        completedToolIds
+    ) {
+        if (completedToolIds.size >= AiTutorialsCatalog.toolTutorials.size) {
+            progressStore.buildMasterCertificate(
+                userId = user.uid,
+                displayName = recipientName,
+                email = recipientEmail
+            )
+        } else {
+            null
+        }
+    }
+    val remainingTools = remember(completedToolIds) {
+        AiTutorialsCatalog.toolTutorials.filterNot { completedToolIds.contains(it.id) }
+    }
 
     val visibleTabs = remember(isAdmin) {
         if (isAdmin) StudioTab.entries else StudioTab.entries.filter { it != StudioTab.Admin }
@@ -258,54 +547,46 @@ private fun AuthenticatedStudioShell(
                     type = "application/zip"
                     putExtra(Intent.EXTRA_STREAM, zipUri)
                     putExtra(Intent.EXTRA_SUBJECT, "OvaAI export")
-                    putExtra(Intent.EXTRA_TEXT, "$readyCount edited photo(s)")
+                    putExtra(
+                        Intent.EXTRA_TEXT,
+                        "$readyCount edited photo(s) from OvaAI (silabs.com.ng)."
+                    )
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                val chooser = Intent.createChooser(
-                    shareIntent,
-                    context.getString(R.string.share_chooser_title)
+                context.startActivity(
+                    Intent.createChooser(
+                        shareIntent,
+                        context.getString(R.string.share_chooser_title)
+                    )
                 )
-                context.startActivity(chooser)
             }
         }
 
         launch {
-            viewModel.shareRecipeEvents.collect { recipeSummary ->
+            viewModel.shareRecipeEvents.collect { summary ->
                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_SUBJECT, "OvaAI Look Recipe")
-                    putExtra(Intent.EXTRA_TEXT, recipeSummary)
+                    putExtra(Intent.EXTRA_TEXT, summary)
                 }
-                val chooser = Intent.createChooser(
-                    shareIntent,
-                    context.getString(R.string.share_look_recipe)
+                context.startActivity(
+                    Intent.createChooser(shareIntent, "Share look recipe")
                 )
-                context.startActivity(chooser)
             }
         }
 
         launch {
             viewModel.scrollToProgressEvents.collect {
-                delay(50)
-                val state = viewModel.uiState.value
-                val baseBeforeProgress = 5 + if (state.photos.isNotEmpty()) 1 else 0
-                val visibleProgressIdx = listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull { it.key == "progress_panel" }?.index
-                if (visibleProgressIdx == null) {
-                    listState.animateScrollToItem(baseBeforeProgress)
-                }
+                val targetIndex = if (viewModel.uiState.value.photos.isNotEmpty()) 5 else 4
+                listState.animateScrollToItem(targetIndex)
             }
         }
 
         launch {
             viewModel.scrollToExportEvents.collect {
-                delay(50)
-                val state = viewModel.uiState.value
-                val baseBeforeProgress = 5 + if (state.photos.isNotEmpty()) 1 else 0
-                val fallbackExportIdx = baseBeforeProgress + if (state.progress.visible) 1 else 0
-                val visibleExportIdx = listState.layoutInfo.visibleItemsInfo
-                    .firstOrNull { it.key == "step_03_export" }?.index
-                listState.animateScrollToItem(visibleExportIdx ?: fallbackExportIdx)
+                delay(240)
+                val targetIndex = if (viewModel.uiState.value.photos.isNotEmpty()) 6 else 5
+                listState.animateScrollToItem(targetIndex)
             }
         }
 
@@ -350,7 +631,7 @@ private fun AuthenticatedStudioShell(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x263B3CE0),
+                                StudioColors.TopGlow,
                                 StudioColors.Background.copy(alpha = 0f)
                             ),
                             endY = 700f
@@ -406,6 +687,102 @@ private fun AuthenticatedStudioShell(
 
                         StudioTab.Tutorials -> {
                             TutorialsScreen(
+                                isSignedIn = true,
+                                completedToolIds = completedToolIds,
+                                certificateData = certificateData,
+                                isExportingCertificate = isExportingCertificate,
+                                onToggleToolCompleted = onToggleToolCompleted,
+                                onRequestSignIn = {},
+                                onDownloadCertificatePdf = {
+                                    if (!isExportingCertificate) {
+                                        scope.launch {
+                                            isExportingCertificate = true
+                                            val result = certificateExporter.exportCertificatePdf(
+                                                data = certificateData,
+                                                saveToDownloads = true
+                                            )
+                                            isExportingCertificate = false
+                                            result.onSuccess { export ->
+                                                if (export.savedToDeviceStorage) {
+                                                    viewModel.showInfoMessage("Certificate PDF saved to Downloads/OvaAI!")
+                                                } else {
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "application/pdf"
+                                                        putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                        putExtra(Intent.EXTRA_SUBJECT, "OvaAI AI Photo Editing Certificate")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(shareIntent, "Save or share certificate PDF")
+                                                    )
+                                                }
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not generate certificate PDF."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onSaveCertificatePng = {
+                                    if (!isExportingCertificate) {
+                                        scope.launch {
+                                            isExportingCertificate = true
+                                            val result = certificateExporter.exportCertificatePng(certificateData)
+                                            isExportingCertificate = false
+                                            result.onSuccess { export ->
+                                                if (export.savedToDeviceStorage) {
+                                                    viewModel.showInfoMessage("Certificate PNG saved to Pictures/OvaAI!")
+                                                } else {
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "image/png"
+                                                        putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                        putExtra(Intent.EXTRA_SUBJECT, "OvaAI AI Photo Editing Certificate")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(shareIntent, "Save or share certificate image")
+                                                    )
+                                                }
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not save certificate image."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onShareCertificatePdf = {
+                                    if (!isExportingCertificate) {
+                                        scope.launch {
+                                            isExportingCertificate = true
+                                            val result = certificateExporter.exportCertificatePdf(
+                                                data = certificateData,
+                                                saveToDownloads = false
+                                            )
+                                            isExportingCertificate = false
+                                            result.onSuccess { export ->
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/pdf"
+                                                    putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "My OvaAI AI Photo Editing Certificate")
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "I completed the OvaAI Photo School AI Editing course (${certificateData.certificateId}) by SiLab & Co. Technologies Ltd.!"
+                                                    )
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(shareIntent, "Share certificate PDF")
+                                                )
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not share certificate PDF."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
                                 onCopyPromptSuccess = viewModel::showInfoMessage,
                                 onSharePrompt = { subject, promptText ->
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -416,6 +793,116 @@ private fun AuthenticatedStudioShell(
                                     context.startActivity(
                                         Intent.createChooser(shareIntent, "Share AI prompt")
                                     )
+                                },
+                                requestedToolId = requestedTutorialToolId,
+                                onRequestedToolHandled = { requestedTutorialToolId = null }
+                            )
+                        }
+
+                        StudioTab.Certificates -> {
+                            CertificatesScreen(
+                                recipientName = recipientName,
+                                recipientEmail = recipientEmail,
+                                completedCertificates = completedModuleCertificates,
+                                masterCertificate = masterCertificate,
+                                remainingTools = remainingTools,
+                                exportingModuleId = exportingModuleId,
+                                onDownloadPdf = { cert ->
+                                    if (exportingModuleId == null) {
+                                        scope.launch {
+                                            exportingModuleId = cert.moduleId
+                                            val result = certificateExporter.exportModuleCertificatePdf(
+                                                data = cert,
+                                                saveToDownloads = true
+                                            )
+                                            exportingModuleId = null
+                                            result.onSuccess { export ->
+                                                if (export.savedToDeviceStorage) {
+                                                    viewModel.showInfoMessage("Saved PDF (${cert.verificationId}) to Downloads/OvaAI!")
+                                                } else {
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "application/pdf"
+                                                        putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                        putExtra(Intent.EXTRA_SUBJECT, "OvaAI Certificate · ${cert.moduleTitle}")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(shareIntent, "Save or share certificate PDF")
+                                                    )
+                                                }
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not generate certificate PDF."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onSavePng = { cert ->
+                                    if (exportingModuleId == null) {
+                                        scope.launch {
+                                            exportingModuleId = cert.moduleId
+                                            val result = certificateExporter.exportModuleCertificatePng(cert)
+                                            exportingModuleId = null
+                                            result.onSuccess { export ->
+                                                if (export.savedToDeviceStorage) {
+                                                    viewModel.showInfoMessage("Saved picture (${cert.verificationId}) to Pictures/OvaAI!")
+                                                } else {
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "image/png"
+                                                        putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                        putExtra(Intent.EXTRA_SUBJECT, "OvaAI Certificate · ${cert.moduleTitle}")
+                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                    }
+                                                    context.startActivity(
+                                                        Intent.createChooser(shareIntent, "Save or share certificate image")
+                                                    )
+                                                }
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not save certificate image."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onSharePdf = { cert ->
+                                    if (exportingModuleId == null) {
+                                        scope.launch {
+                                            exportingModuleId = cert.moduleId
+                                            val result = certificateExporter.exportModuleCertificatePdf(
+                                                data = cert,
+                                                saveToDownloads = false
+                                            )
+                                            exportingModuleId = null
+                                            result.onSuccess { export ->
+                                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/pdf"
+                                                    putExtra(Intent.EXTRA_STREAM, export.uri)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "OvaAI Certificate · ${cert.moduleTitle}")
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "Verified OvaAI Certificate (${cert.verificationId}) for ${cert.moduleTitle} by SiLab & Co. Technologies Ltd."
+                                                    )
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(
+                                                    Intent.createChooser(shareIntent, "Share certificate PDF")
+                                                )
+                                            }.onFailure { err ->
+                                                viewModel.showInfoMessage(
+                                                    err.localizedMessage ?: "Could not share certificate PDF."
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                                onCopyVerificationId = { id ->
+                                    viewModel.showInfoMessage("Copied Verification ID: $id")
+                                },
+                                onOpenModuleLesson = { toolId ->
+                                    requestedTutorialToolId = toolId
+                                    currentTab = StudioTab.Tutorials
                                 }
                             )
                         }
@@ -518,6 +1005,95 @@ private fun AuthenticatedStudioShell(
 }
 
 @Composable
+private fun GuestBottomNavigationBar(
+    currentTab: GuestTab,
+    onTabSelected: (GuestTab) -> Unit
+) {
+    Column(modifier = Modifier.background(StudioColors.Panel)) {
+        HorizontalDivider(thickness = 1.dp, color = StudioColors.BorderLine)
+        NavigationBar(
+            containerColor = StudioColors.Panel,
+            tonalElevation = 0.dp,
+            windowInsets = NavigationBarDefaults.windowInsets
+        ) {
+            GuestTab.entries.forEach { tab ->
+                val selected = tab == currentTab
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onTabSelected(tab) },
+                    icon = {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = StudioColors.AccentOn,
+                        selectedTextColor = StudioColors.Accent,
+                        indicatorColor = StudioColors.Accent,
+                        unselectedIconColor = StudioColors.TextMuted,
+                        unselectedTextColor = StudioColors.TextMuted
+                    ),
+                    modifier = Modifier.testTag(tab.tag)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuestNavigationRail(
+    currentTab: GuestTab,
+    onTabSelected: (GuestTab) -> Unit
+) {
+    Row(modifier = Modifier.fillMaxHeight()) {
+        NavigationRail(
+            containerColor = StudioColors.Panel,
+            windowInsets = NavigationRailDefaults.windowInsets,
+            modifier = Modifier.fillMaxHeight()
+        ) {
+            Spacer(modifier = Modifier.height(16.dp))
+            GuestTab.entries.forEach { tab ->
+                val selected = tab == currentTab
+                NavigationRailItem(
+                    selected = selected,
+                    onClick = { onTabSelected(tab) },
+                    icon = {
+                        Icon(
+                            imageVector = tab.icon,
+                            contentDescription = tab.label
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    },
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = StudioColors.AccentOn,
+                        selectedTextColor = StudioColors.Accent,
+                        indicatorColor = StudioColors.Accent,
+                        unselectedIconColor = StudioColors.TextMuted,
+                        unselectedTextColor = StudioColors.TextMuted
+                    ),
+                    modifier = Modifier.testTag(tab.tag)
+                )
+            }
+        }
+        VerticalDivider(thickness = 1.dp, color = StudioColors.BorderLine)
+    }
+}
+
+@Composable
 private fun StudioBottomNavigationBar(
     tabs: List<StudioTab>,
     currentTab: StudioTab,
@@ -545,7 +1121,11 @@ private fun StudioBottomNavigationBar(
                         Text(
                             text = stringResource(tab.titleRes),
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = if (tabs.size > 4) 10.sp else 11.5.sp
+                                fontSize = when {
+                                    tabs.size >= 6 -> 8.5.sp
+                                    tabs.size == 5 -> 9.5.sp
+                                    else -> 11.5.sp
+                                }
                             ),
                             maxLines = 1,
                             softWrap = false,

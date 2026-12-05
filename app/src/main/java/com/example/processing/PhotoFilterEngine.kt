@@ -90,15 +90,17 @@ class PhotoFilterEngine(private val context: Context) {
 
             if (unchanged) {
                 val ext = getOriginalExtension(photo.displayName, photo.mimeType)
-                val fileName = buildOutputFileName(
-                    index = index,
-                    originalName = photo.displayName,
-                    filter = filter,
-                    template = filenameTemplate,
-                    customPrefix = customPrefix,
-                    ext = ext
-                )
-                val outFile = File(outputDir, fileName)
+                val fileName = File(
+                    buildOutputFileName(
+                        index = index,
+                        originalName = photo.displayName,
+                        filter = filter,
+                        template = filenameTemplate,
+                        customPrefix = customPrefix,
+                        ext = ext
+                    )
+                ).name
+                val outFile = resolveConfinedOutputFile(outputDir, fileName)
                 try {
                     copyOriginalBytes(context.contentResolver, photo.sourceUri, outFile)
                 } catch (t: Throwable) {
@@ -124,15 +126,17 @@ class PhotoFilterEngine(private val context: Context) {
                     hasAlpha = srcBitmap.hasAlpha()
                 )
                 val ext = getOutputExtension(targetMime)
-                val fileName = buildOutputFileName(
-                    index = index,
-                    originalName = photo.displayName,
-                    filter = filter,
-                    template = filenameTemplate,
-                    customPrefix = customPrefix,
-                    ext = ext
-                )
-                outFile = File(outputDir, fileName)
+                val fileName = File(
+                    buildOutputFileName(
+                        index = index,
+                        originalName = photo.displayName,
+                        filter = filter,
+                        template = filenameTemplate,
+                        customPrefix = customPrefix,
+                        ext = ext
+                    )
+                ).name
+                outFile = resolveConfinedOutputFile(outputDir, fileName)
 
                 val w = srcBitmap.width.coerceAtLeast(1)
                 val h = srcBitmap.height.coerceAtLeast(1)
@@ -396,10 +400,33 @@ class PhotoFilterEngine(private val context: Context) {
             else -> "jpg"
         }
 
+        private fun resolveConfinedOutputFile(outputDir: File, fileName: String): File {
+            val safeName = File(fileName).name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .ifBlank { "photo.jpg" }
+            val dirCanonical = outputDir.canonicalFile
+            val target = File(dirCanonical, safeName).canonicalFile
+            val prefix = dirCanonical.path.trimEnd(File.separatorChar) + File.separator
+            require(target.path.startsWith(prefix)) {
+                "Refusing output path outside session export directory."
+            }
+            return target
+        }
+
         fun getOriginalExtension(filename: String, mime: String): String {
-            val match = Regex("\\.([^.]+)$").find(filename)
-            if (match != null) return match.groupValues[1].lowercase()
-            return (mime.substringAfter('/', "jpg")).replace("jpeg", "jpg")
+            val leafName = File(filename).name
+            val match = Regex("\\.([a-zA-Z0-9]{1,8})$").find(leafName)
+            if (match != null) {
+                return match.groupValues[1].lowercase()
+                    .replace("jpeg", "jpg")
+                    .ifEmpty { "jpg" }
+            }
+            val mimeExt = mime.substringAfter('/', "jpg")
+                .substringBefore(';')
+                .lowercase()
+                .replace(Regex("[^a-z0-9]"), "")
+                .replace("jpeg", "jpg")
+                .take(8)
+            return mimeExt.ifEmpty { "jpg" }
         }
 
         private fun preferredOutputMime(inputMime: String, hasAlpha: Boolean): String = when (inputMime) {

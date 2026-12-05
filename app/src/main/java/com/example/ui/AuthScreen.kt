@@ -28,12 +28,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,11 +57,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.onGoogleSignInClicked
@@ -68,7 +67,9 @@ import com.google.firebase.auth.FirebaseUser
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: (FirebaseUser) -> Unit
+    onAuthSuccess: (FirebaseUser) -> Unit,
+    onExploreTutorials: (() -> Unit)? = null,
+    useEmbeddedContainer: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -77,20 +78,26 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    Box(
-        modifier = Modifier
+    val baseModifier = if (useEmbeddedContainer) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
             .fillMaxSize()
             .background(StudioColors.Background)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0x2B3B3CE0),
+                        StudioColors.TopGlow,
                         StudioColors.Background.copy(alpha = 0f)
                     ),
                     endY = 760f
                 )
             )
-            .windowInsetsPadding(WindowInsets.safeDrawing),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    }
+
+    Box(
+        modifier = baseModifier,
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -98,47 +105,56 @@ fun AuthScreen(
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 28.dp),
+                .padding(horizontal = 22.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Column {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.silabs_logo),
-                        contentDescription = stringResource(R.string.logo_cd),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .clip(CircleShape)
-                            .border(
-                                1.5.dp,
-                                StudioColors.AccentBorder,
-                                CircleShape
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_ovaai_logo_1796459548282),
+                            contentDescription = stringResource(R.string.logo_cd),
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    1.5.dp,
+                                    StudioColors.AccentBorder,
+                                    CircleShape
+                                )
+                        )
+                        Column {
+                            Text(
+                                text = buildAnnotatedString {
+                                    append(stringResource(R.string.brand_first))
+                                    withStyle(SpanStyle(color = StudioColors.Accent)) {
+                                        append(stringResource(R.string.brand_second))
+                                    }
+                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = StudioColors.TextPrimary
                             )
-                    )
-                    Column {
-                        Text(
-                            text = buildAnnotatedString {
-                                append(stringResource(R.string.brand_first))
-                                withStyle(SpanStyle(color = StudioColors.Accent)) {
-                                    append(stringResource(R.string.brand_second))
-                                }
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = StudioColors.TextPrimary
-                        )
-                        Text(
-                            text = stringResource(R.string.brand_caption),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StudioColors.TextKicker
-                        )
+                            Text(
+                                text = stringResource(R.string.brand_caption),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StudioColors.TextKicker
+                            )
+                        }
                     }
+
+                    ThemeToggleButton(showLabel = true)
                 }
 
-                Spacer(modifier = Modifier.height(30.dp))
+                Spacer(modifier = Modifier.height(26.dp))
 
                 Text(
                     text = buildAnnotatedString {
@@ -160,7 +176,7 @@ fun AuthScreen(
                     color = StudioColors.TextSoft
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(22.dp))
 
                 StudioPanelCard {
                     AuthBenefitRow(
@@ -177,8 +193,8 @@ fun AuthScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     AuthBenefitRow(
                         icon = Icons.Rounded.WorkspacePremium,
-                        title = "Flexible weekly plans",
-                        subtitle = "Start Free (1/wk) or pick Padi, Family, or Royal — save 7% yearly."
+                        title = "Flexible plans & AI Certificate",
+                        subtitle = "Learn AI photo editing free anytime, then sign in to download your certificate or upgrade."
                     )
                 }
             }
@@ -186,16 +202,15 @@ fun AuthScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 24.dp)
+                    .padding(top = 22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (errorMessage != null) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = StudioColors.SkippedBg.copy(alpha = 0.14f),
                         border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 14.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = errorMessage.orEmpty(),
@@ -264,13 +279,39 @@ fun AuthScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                if (onExploreTutorials != null) {
+                    OutlinedButton(
+                        onClick = onExploreTutorials,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, StudioColors.AccentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = StudioColors.AccentTintSoft,
+                            contentColor = StudioColors.TextPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("guest_learn_ai_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.School,
+                            contentDescription = null,
+                            tint = StudioColors.Accent,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Spacer(modifier = Modifier.width(9.dp))
+                        Text(
+                            text = stringResource(R.string.guest_learn_ai_cta),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = StudioColors.TextPrimary
+                        )
+                    }
+                }
 
-                Text(
-                    text = stringResource(R.string.brand_footer),
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = StudioColors.TextDim,
-                    textAlign = TextAlign.Center,
+                Spacer(modifier = Modifier.height(4.dp))
+
+                ParentCompanyBadge(
                     modifier = Modifier.fillMaxWidth()
                 )
             }

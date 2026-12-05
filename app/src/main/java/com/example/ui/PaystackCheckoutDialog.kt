@@ -1,8 +1,10 @@
 package com.example.ui
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -178,6 +181,20 @@ fun PaystackCheckoutDialog(
                     is PaystackCheckoutState.AwaitingCheckout -> {
                         var isPageLoading by remember(checkoutState.authorizationUrl) { mutableStateOf(true) }
                         var loadedUrl by remember { mutableStateOf<String?>(null) }
+                        var webViewRef by remember(checkoutState.reference) { mutableStateOf<WebView?>(null) }
+
+                        DisposableEffect(checkoutState.reference) {
+                            onDispose {
+                                webViewRef?.let { wv ->
+                                    wv.stopLoading()
+                                    wv.clearHistory()
+                                    wv.clearFormData()
+                                    wv.clearCache(true)
+                                    wv.destroy()
+                                }
+                                webViewRef = null
+                            }
+                        }
 
                         if (isPageLoading) {
                             LinearProgressIndicator(
@@ -197,6 +214,7 @@ fun PaystackCheckoutDialog(
                                 modifier = Modifier.fillMaxSize(),
                                 factory = { ctx ->
                                     WebView(ctx).apply {
+                                        webViewRef = this
                                         layoutParams = ViewGroup.LayoutParams(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -205,7 +223,16 @@ fun PaystackCheckoutDialog(
                                         settings.domStorageEnabled = true
                                         settings.allowFileAccess = false
                                         settings.allowContentAccess = false
+                                        @Suppress("DEPRECATION")
+                                        settings.allowFileAccessFromFileURLs = false
+                                        @Suppress("DEPRECATION")
+                                        settings.allowUniversalAccessFromFileURLs = false
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        settings.setSupportMultipleWindows(false)
                                         settings.javaScriptCanOpenWindowsAutomatically = false
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                            settings.safeBrowsingEnabled = true
+                                        }
                                         webViewClient = object : WebViewClient() {
                                             override fun shouldOverrideUrlLoading(
                                                 view: WebView?,
@@ -228,6 +255,7 @@ fun PaystackCheckoutDialog(
                                     }
                                 },
                                 update = { webView ->
+                                    webViewRef = webView
                                     if (loadedUrl != checkoutState.authorizationUrl &&
                                         PaystackRepository.isTrustedPaystackCheckoutUrl(checkoutState.authorizationUrl)
                                     ) {

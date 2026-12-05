@@ -3,7 +3,9 @@
     <string name="brand_first">Ova</string>
     <string name="brand_second">AI</string>
     <string name="brand_caption">SILABS.COM.NG · PHOTO STUDIO</string>
-    <string name="logo_cd">SiLab and Co Technologies Ltd. logo</string>
+    <string name="logo_cd">OvaAI logo</string>
+    <string name="parent_logo_cd">SiLab and Co Technologies Ltd. parent company logo</string>
+    <string name="parent_company_label">Parent company: SiLab &amp; Co. Technologies Ltd. · silabs.com.ng</string>
     <string name="brand_footer">SiLab &amp; Co. Technologies Ltd. · silabs.com.ng</string>
     <string name="clear_batch">Clear batch</string>
     <string name="eyebrow_privacy">YOUR PHOTOS STAY ON YOUR DEVICE</string>
@@ -50,11 +52,13 @@
 
     <string name="nav_studio">Studio</string>
     <string name="nav_tutorials">Learn AI</string>
+    <string name="nav_certificates">Certificates</string>
     <string name="nav_history">History</string>
     <string name="nav_account">Account</string>
 
     <string name="auth_cta_google">Continue with Google</string>
-    <string name="auth_subtitle">Sign up or sign in with Google to save your editing history, track your weekly photo allowance, earn referral rewards, and manage your OvaAI plan.</string>
+    <string name="guest_learn_ai_cta">Learn AI Photo Editing Free (No Sign-Up)</string>
+    <string name="auth_subtitle">Sign up or sign in with Google to save your editing history, track your weekly photo allowance, download your AI certificate, and manage your OvaAI plan.</string>
     <string name="sign_out">Sign out</string>
     <string name="reuse_look">Reuse look</string>
     <string name="history_empty_title">No batch history yet</string>

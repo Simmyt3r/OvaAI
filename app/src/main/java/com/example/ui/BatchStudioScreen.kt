@@ -320,6 +320,10 @@ fun BatchStudioScreen(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.widthIn(max = 470.dp)
                     )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    ParentCompanyBadge()
                 }
             }
         }

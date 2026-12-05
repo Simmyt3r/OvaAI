@@ -39,7 +39,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -91,8 +93,55 @@ import com.example.R
 import com.example.model.BatchPhoto
 import com.example.model.FilterPreset
 import com.example.model.ProgressState
+import com.example.ui.theme.LocalThemeController
 import com.example.ui.theme.StudioColors
 import kotlin.math.roundToInt
+
+@Composable
+fun ThemeToggleButton(
+    modifier: Modifier = Modifier,
+    showLabel: Boolean = false
+) {
+    val themeController = LocalThemeController.current
+    val isDark = themeController.isDark
+    val cd = if (isDark) "Switch to Light mode" else "Switch to Dark mode"
+
+    Surface(
+        shape = CircleShape,
+        color = StudioColors.SurfaceInset,
+        border = BorderStroke(1.dp, StudioColors.BorderLine),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .clickable(onClick = themeController.onToggle)
+            .semantics { contentDescription = cd }
+            .testTag("theme_toggle_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (showLabel) 11.dp else 9.dp,
+                vertical = 8.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                contentDescription = null,
+                tint = if (isDark) StudioColors.ToolMidjourney else StudioColors.Accent,
+                modifier = Modifier.size(17.dp)
+            )
+            if (showLabel) {
+                Text(
+                    text = if (isDark) "Light" else "Dark",
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                    color = StudioColors.TextPrimary,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun StudioTopBar(
@@ -114,7 +163,7 @@ fun StudioTopBar(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.silabs_logo),
+                painter = painterResource(id = R.drawable.img_ovaai_logo_1796459548282),
                 contentDescription = stringResource(R.string.logo_cd),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -152,7 +201,7 @@ fun StudioTopBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (quotaBadgeText != null && onQuotaClick != null) {
                 Surface(
@@ -176,19 +225,22 @@ fun StudioTopBar(
                 }
             }
 
-            TextButton(
-                onClick = onClearClick,
-                enabled = canClear,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("clear_batch_button")
-            ) {
-                Text(
-                    text = stringResource(R.string.clear_batch),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                    color = if (canClear) StudioColors.TextMuted else StudioColors.TextMuted.copy(alpha = 0.3f)
-                )
+            if (canClear) {
+                TextButton(
+                    onClick = onClearClick,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("clear_batch_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.clear_batch),
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                        color = StudioColors.TextMuted
+                    )
+                }
             }
+
+            ThemeToggleButton()
         }
     }
 }
@@ -277,7 +329,7 @@ private fun HeroFeaturePill(
 ) {
     Surface(
         shape = CircleShape,
-        color = Color.White.copy(alpha = 0.03f),
+        color = StudioColors.PillSurface,
         border = BorderStroke(1.dp, StudioColors.BorderLine)
     ) {
         Row(
@@ -1020,8 +1072,8 @@ fun StudioPanelCard(
                 .background(
                     Brush.linearGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.035f),
-                            Color.White.copy(alpha = 0.01f)
+                            StudioColors.PanelSheenTop,
+                            StudioColors.PanelSheenBottom
                         )
                     )
                 )
@@ -1031,6 +1083,35 @@ fun StudioPanelCard(
                 content()
             }
         }
+    }
+}
+
+@Composable
+fun ParentCompanyBadge(
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.silabs_logo),
+            contentDescription = stringResource(R.string.parent_logo_cd),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .border(1.dp, StudioColors.BorderLine, CircleShape)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.parent_company_label),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = StudioColors.TextDim,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

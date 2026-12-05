@@ -107,13 +107,19 @@ class BatchExportManager(private val context: Context) {
         outputDir.listFiles { file -> file.extension.equals("zip", ignoreCase = true) }
             ?.forEach { it.delete() }
 
-        val zipFile = File(outputDir, "OvaAI-${System.currentTimeMillis()}.zip")
+        val canonicalDir = outputDir.canonicalFile
+        val zipFile = File(canonicalDir, "OvaAI-${System.currentTimeMillis()}.zip").canonicalFile
+        val dirPrefix = canonicalDir.path.trimEnd(File.separatorChar) + File.separator
+        require(zipFile.path.startsWith(dirPrefix)) { "Invalid ZIP export destination." }
         val buffer = ByteArray(32 * 1024)
 
         ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zipOut ->
             results.forEachIndexed { index, result ->
                 if (result.file.exists()) {
-                    val entry = ZipEntry(result.fileName)
+                    val safeEntryName = File(result.fileName).name
+                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .ifBlank { "photo_${index + 1}.jpg" }
+                    val entry = ZipEntry(safeEntryName)
                     zipOut.putNextEntry(entry)
                     BufferedInputStream(FileInputStream(result.file)).use { input ->
                         while (true) {
@@ -138,8 +144,8 @@ class BatchExportManager(private val context: Context) {
     suspend fun saveHistoryThumbnail(sourceFile: File, historyId: String): File? = withContext(Dispatchers.IO) {
         if (!sourceFile.exists() || historyId.isBlank()) return@withContext null
         try {
-            val thumbsDir = File(context.filesDir, "history_thumbs").apply { if (!exists()) mkdirs() }
-            val destFile = File(thumbsDir, "$historyId.jpg")
+            val destFile = historyThumbnailFile(historyId)
+            destFile.parentFile?.let { if (!it.exists()) it.mkdirs() }
             val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
             val maxDim = kotlin.math.max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
@@ -163,8 +169,15 @@ class BatchExportManager(private val context: Context) {
         }
     }
 
-    fun historyThumbnailFile(historyId: String): File =
-        File(File(context.filesDir, "history_thumbs"), "$historyId.jpg")
+    fun historyThumbnailFile(historyId: String): File {
+        val thumbsDir = File(context.filesDir, "history_thumbs").canonicalFile
+        val safeId = historyId.replace(Regex("[^a-zA-Z0-9_-]"), "").take(128)
+            .ifEmpty { "invalid_thumb" }
+        val target = File(thumbsDir, "$safeId.jpg").canonicalFile
+        val prefix = thumbsDir.path.trimEnd(File.separatorChar) + File.separator
+        require(target.path.startsWith(prefix)) { "Invalid history thumbnail path." }
+        return target
+    }
 
     fun deleteHistoryThumbnail(historyId: String) {
         if (historyId.isBlank()) return

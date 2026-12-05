@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/silabs_logo"
+        android:drawable="@drawable/img_ovaai_logo_1796459548282"
         android:gravity="center" />
 </layer-list>

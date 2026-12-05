@@ -45,7 +45,7 @@ class PaystackRepository(
 ) {
 
     val isUsingBackendProxy: Boolean
-        get() = backendUrlProvider().trim().startsWith("https://", ignoreCase = true)
+        get() = isValidBackendProxyUrl(backendUrlProvider())
 
     fun isConfigured(): Boolean = isUsingBackendProxy || hasValidDirectSecretKey()
 
@@ -130,6 +130,7 @@ class PaystackRepository(
     }
 
     suspend fun verifyTransaction(
+        userId: String,
         reference: String,
         tier: SubscriptionTier,
         cycle: BillingCycle,
@@ -184,6 +185,39 @@ class PaystackRepository(
                 )
             }
 
+            val metaObj = data.metadata?.takeIf { it.isJsonObject }?.asJsonObject
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Transaction ownership metadata is missing.")
+                )
+            val metaUserId = metaObj.get("user_id")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+                .orEmpty()
+            if (userId.isBlank() || metaUserId != userId) {
+                return@withContext Result.failure(
+                    IllegalStateException("Transaction does not belong to the signed-in user.")
+                )
+            }
+            val metaTier = metaObj.get("tier")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+            if (!metaTier.isNullOrBlank() && metaTier != tier.id) {
+                return@withContext Result.failure(
+                    IllegalStateException("Transaction plan does not match your selection.")
+                )
+            }
+            val metaCycle = metaObj.get("billing_cycle")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+            if (!metaCycle.isNullOrBlank() && metaCycle != cycle.id) {
+                return@withContext Result.failure(
+                    IllegalStateException("Transaction billing cycle does not match your selection.")
+                )
+            }
+
             val channel = data.channel
                 ?.trim()
                 ?.takeIf { it.isNotEmpty() }
@@ -210,6 +244,7 @@ class PaystackRepository(
             if (!isUsingBackendProxy) return@withContext Result.success(false)
             try {
                 val baseUrl = backendUrlProvider().trim().trimEnd('/')
+                require(isValidBackendProxyUrl(baseUrl)) { "Invalid backend proxy URL." }
                 val token = idTokenProvider()?.takeIf { it.isNotBlank() }
                     ?: throw IllegalStateException("Google session expired. Sign in again.")
                 val payload = JSONObject().put("autoRenewEnabled", autoRenewEnabled).toString()
@@ -238,6 +273,7 @@ class PaystackRepository(
         cycle: BillingCycle
     ): Result<PaystackInitializedCheckout> {
         val baseUrl = backendUrlProvider().trim().trimEnd('/')
+        require(isValidBackendProxyUrl(baseUrl)) { "Invalid backend proxy URL." }
         val token = idTokenProvider()?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Sign in again to start Paystack checkout."))
         val payload = JSONObject()
@@ -285,6 +321,7 @@ class PaystackRepository(
         expectedAmountKobo: Long
     ): Result<PaystackVerifiedTransaction> {
         val baseUrl = backendUrlProvider().trim().trimEnd('/')
+        require(isValidBackendProxyUrl(baseUrl)) { "Invalid backend proxy URL." }
         val token = idTokenProvider()?.takeIf { it.isNotBlank() }
             ?: return Result.failure(IllegalStateException("Sign in again to verify your payment."))
         val payload = JSONObject()
@@ -354,6 +391,40 @@ class PaystackRepository(
         private const val DEFAULT_PLACEHOLDER = "PAYSTACK_SECRET_KEY_DEFAULT_VALUE"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val SAFE_REF_REGEX = Regex("^[a-zA-Z0-9_\\-]{6,128}$")
+
+        fun isValidBackendProxyUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return false
+            val parsed = Uri.parse(trimmed)
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            if (!parsed.userInfo.isNullOrEmpty()) return false
+            val host = parsed.host?.lowercase()?.trim()?.trimEnd('.') ?: return false
+            if (host.isEmpty() || isDisallowedPrivateOrLocalHost(host)) return false
+            return true
+        }
+
+        private fun isDisallowedPrivateOrLocalHost(host: String): Boolean {
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host == "::1" ||
+                host == "[::1]" ||
+                host == "0.0.0.0" ||
+                host == "127.0.0.1"
+            ) {
+                return true
+            }
+            val ipv4Match = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$").matchEntire(host)
+            if (ipv4Match != null) {
+                val a = ipv4Match.groupValues[1].toIntOrNull() ?: return true
+                val b = ipv4Match.groupValues[2].toIntOrNull() ?: return true
+                if (a == 10 || a == 127 || a == 0) return true
+                if (a == 169 && b == 254) return true
+                if (a == 192 && b == 168) return true
+                if (a == 172 && b in 16..31) return true
+            }
+            return false
+        }
 
         fun isTrustedPaystackCheckoutUrl(url: String): Boolean {
             val parsed = Uri.parse(url)

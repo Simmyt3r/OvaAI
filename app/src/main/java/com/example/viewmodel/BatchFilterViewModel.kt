@@ -975,13 +975,13 @@ class BatchFilterViewModel(
             is PaystackCheckoutState.AwaitingCheckout -> CheckoutParams(
                 current.tier,
                 current.cycle,
-                referenceOverride?.takeIf { it.isNotBlank() } ?: current.reference,
+                current.reference,
                 current.authorizationUrl,
                 current.amountNgn,
                 current.amountKobo
             )
             is PaystackCheckoutState.Failed -> {
-                val ref = referenceOverride?.takeIf { it.isNotBlank() } ?: current.reference
+                val ref = current.reference
                 if (ref.isNullOrBlank()) {
                     _paystackCheckoutState.value = PaystackCheckoutState.Idle
                     return
@@ -998,9 +998,24 @@ class BatchFilterViewModel(
             else -> return
         }
 
+        val cleanedOverride = referenceOverride?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanedOverride != null && cleanedOverride != reference) {
+            _paystackCheckoutState.value = PaystackCheckoutState.Failed(
+                tier = tier,
+                cycle = cycle,
+                reference = reference,
+                authorizationUrl = authorizationUrl,
+                amountNgn = amountNgn,
+                amountKobo = amountKobo,
+                message = "Payment callback reference did not match this checkout session. Tap Retry Verify to verify your session."
+            )
+            return
+        }
+
         viewModelScope.launch {
             _paystackCheckoutState.value = PaystackCheckoutState.Verifying(tier, cycle, reference)
             val verifyResult = paystackRepository.verifyTransaction(
+                userId = currentUserId,
                 reference = reference,
                 tier = tier,
                 cycle = cycle,

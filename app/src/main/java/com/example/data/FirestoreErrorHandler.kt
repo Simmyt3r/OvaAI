@@ -17,6 +17,14 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
+private fun maskEmail(raw: String?): String? {
+    val email = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val atIdx = email.indexOf('@')
+    if (atIdx <= 1) return "***"
+    val domain = email.substring(atIdx)
+    return "${email.first()}***$domain"
+}
+
 fun handleFirestoreError(
     exception: Throwable,
     operationType: OperationType,
@@ -31,13 +39,13 @@ fun handleFirestoreError(
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
             put("providerId", provider.providerId)
-            put("email", provider.email)
+            put("email", maskEmail(provider.email))
         }
     } ?: emptyList()
 
     val authInfoJson = JSONObject().apply {
         put("userId", currentUser?.uid)
-        put("email", currentUser?.email)
+        put("email", maskEmail(currentUser?.email))
         put("emailVerified", currentUser?.isEmailVerified)
         put("tenantId", currentUser?.tenantId)
         put("providerInfo", JSONArray(providerInfoList))
