@@ -1,5 +1,8 @@
 package com.example
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -68,6 +71,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -75,10 +81,10 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.auth.signOut
+import com.example.billing.PlayBillingManager
 import com.example.data.StudioRepository
 import com.example.model.AiTutorialsCatalog
 import com.example.model.UiState
-import com.example.paystack.PaystackRepository
 import com.example.processing.BatchExportManager
 import com.example.processing.CertificateExporter
 import com.example.processing.PhotoFilterEngine
@@ -399,9 +405,10 @@ private fun AuthenticatedStudioShell(
         val dbId = appContext.getString(R.string.firestore_database_id)
         StudioRepository(FirebaseFirestore.getInstance(dbId))
     }
-    val paystackRepository = remember(appContext) {
-        PaystackRepository(
-            backendUrlProvider = { appContext.getString(R.string.paystack_backend_url) }
+    val billingManager = remember(appContext) {
+        PlayBillingManager(
+            context = appContext,
+            backendUrlProvider = { appContext.getString(R.string.billing_backend_url) }
         )
     }
 
@@ -421,7 +428,7 @@ private fun AuthenticatedStudioShell(
                     filterEngine = PhotoFilterEngine(appContext),
                     exportManager = BatchExportManager(appContext),
                     repository = repository,
-                    paystackRepository = paystackRepository,
+                    billingManager = billingManager,
                     cacheRootDir = appContext.cacheDir,
                     currentUserId = user.uid,
                     userEmail = user.email ?: ""
@@ -429,6 +436,19 @@ private fun AuthenticatedStudioShell(
             }
         }
     )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshBillingCatalogOnResume()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val adminViewModel: AdminViewModel? = if (isAdmin) {
         viewModel(
@@ -456,7 +476,10 @@ private fun AuthenticatedStudioShell(
     val paymentsState by viewModel.paymentsState.collectAsStateWithLifecycle()
     val referralsState by viewModel.referralsState.collectAsStateWithLifecycle()
     val isClaimingReferral by viewModel.isClaimingReferral.collectAsStateWithLifecycle()
-    val paystackCheckoutState by viewModel.paystackCheckoutState.collectAsStateWithLifecycle()
+    val billingConnectionStatus by viewModel.billingConnectionStatus.collectAsStateWithLifecycle()
+    val billingOffers by viewModel.billingOffers.collectAsStateWithLifecycle()
+    val billingCheckoutState by viewModel.billingCheckoutState.collectAsStateWithLifecycle()
+    val isRestoringPurchases by viewModel.isRestoringPurchases.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var currentTab by rememberSaveable { mutableStateOf(initialTab) }
     var requestedTutorialToolId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -925,15 +948,20 @@ private fun AuthenticatedStudioShell(
                                 accountState = accountState,
                                 paymentsState = paymentsState,
                                 referralsState = referralsState,
-                                paystackCheckoutState = paystackCheckoutState,
-                                isPaystackConfigured = viewModel.isPaystackConfigured,
-                                isUsingBackendProxy = viewModel.isUsingBackendProxy,
+                                billingConnectionStatus = billingConnectionStatus,
+                                billingOffers = billingOffers,
+                                billingCheckoutState = billingCheckoutState,
+                                isUsingBackendVerifier = viewModel.isUsingBackendVerifier,
+                                isRestoringPurchases = isRestoringPurchases,
                                 isClaimingReferral = isClaimingReferral,
-                                onSelectPlan = viewModel::selectSubscriptionPlan,
-                                onToggleAutoRenewal = viewModel::toggleAutoRenewal,
-                                onVerifyCheckout = viewModel::verifyPaystackCheckout,
-                                onReopenCheckout = viewModel::reopenPaystackCheckout,
-                                onDismissCheckout = viewModel::dismissPaystackCheckout,
+                                onSelectPlan = { tier, cycle ->
+                                    viewModel.selectSubscriptionPlan(context.findActivity(), tier, cycle)
+                                },
+                                onRestorePurchases = viewModel::restoreGooglePlayPurchases,
+                                onManageInPlay = { activeTier ->
+                                    viewModel.manageSubscriptionInPlay(context, activeTier)
+                                },
+                                onDismissCheckout = viewModel::dismissBillingCheckout,
                                 onClaimReferralCode = viewModel::claimReferralCode,
                                 onShareReferralInvite = { code ->
                                     val inviteText = "Try OvaAI (silabs.com.ng) for batch photo filtering! Sign in with Google, enter my referral code $code, and subscribe to unlock perks."
@@ -1189,4 +1217,10 @@ private fun StudioNavigationRail(
         }
         VerticalDivider(thickness = 1.dp, color = StudioColors.BorderLine)
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

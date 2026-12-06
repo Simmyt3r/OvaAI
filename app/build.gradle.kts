@@ -79,7 +79,9 @@ dependencies {
     implementation(libs.androidx.credentials.play.services)
     implementation(libs.googleid)
     implementation(libs.kotlinx.coroutines.play.services)
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.converter.gson)
+    // Commented out unused Paystack Retrofit libraries to reduce APK size:
+    // implementation(libs.retrofit)
+    // implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
+    implementation(libs.play.billing.ktx)
 }

@@ -5,9 +5,10 @@ import com.example.model.AdminMember
 import com.example.model.BatchHistoryEntry
 import com.example.model.BillingCycle
 import com.example.model.FilenameTemplate
+import com.example.billing.ActivePlayPurchase
 import com.example.model.FilterAdjustments
 import com.example.model.FilterPreset
-import com.example.model.PaystackPaymentReceipt
+import com.example.model.PaymentReceipt
 import com.example.model.ReferralClaim
 import com.example.model.SavedFilterPreset
 import com.example.model.StudioGlobalConfig
@@ -452,7 +453,7 @@ class StudioRepository(
         )
     }
 
-    fun observePayments(userId: String): Flow<List<PaystackPaymentReceipt>> = flow {
+    fun observePayments(userId: String): Flow<List<PaymentReceipt>> = flow {
         val uid = requireUserId()
         check(uid == userId) { "Signed-in user mismatch." }
         val collectionRef = db.collection("users").document(userId).collection("payments")
@@ -462,7 +463,7 @@ class StudioRepository(
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
-                        PaystackPaymentReceipt::class.java,
+                        PaymentReceipt::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
@@ -564,7 +565,7 @@ class StudioRepository(
         )
     }
 
-    suspend fun loadUserPaymentsForAdmin(targetUserId: String): Result<List<PaystackPaymentReceipt>> {
+    suspend fun loadUserPaymentsForAdmin(targetUserId: String): Result<List<PaymentReceipt>> {
         val path = "users/$targetUserId/payments"
         return try {
             requireUserId()
@@ -576,7 +577,7 @@ class StudioRepository(
                 .await()
             Result.success(
                 snapshot.toObjects(
-                    PaystackPaymentReceipt::class.java,
+                    PaymentReceipt::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
             )
@@ -1148,29 +1149,26 @@ class StudioRepository(
         }
     }
 
-    suspend fun recordPaystackSubscriptionPayment(
+    suspend fun recordPlayBillingSubscription(
         userId: String,
-        tier: SubscriptionTier,
-        cycle: BillingCycle,
-        reference: String,
-        amountKobo: Long,
-        channel: String
+        purchase: ActivePlayPurchase
     ): Result<Unit> {
         val userPath = "users/$userId"
         return try {
             val uid = requireUserId()
-            check(uid == userId) { "Refusing cross-user payment record." }
-            require(tier != SubscriptionTier.FREE) { "Free plan does not produce a Paystack receipt." }
-            require(amountKobo == tier.priceKobo(cycle)) { "Amount mismatch for plan ${tier.id}." }
-            require(reference.matches(Regex("^[a-zA-Z0-9_\\-]{6,128}$"))) {
-                "Invalid Paystack payment reference."
+            check(uid == userId) { "Refusing cross-user subscription record." }
+            require(purchase.tier != SubscriptionTier.FREE) { "Free plan does not produce a Google Play receipt." }
+            require(purchase.referenceId.matches(Regex("^[a-zA-Z0-9_\\-]{6,128}$"))) {
+                "Invalid Google Play receipt reference."
             }
 
-            val safeChannel = channel.trim().ifEmpty { "card" }.take(40)
             val userRef = db.collection("users").document(uid)
-            val paymentRef = userRef.collection("payments").document(reference)
-            val durationDays = if (cycle == BillingCycle.YEARLY) 365L else 30L
-            val expiresAt = Timestamp(Date(System.currentTimeMillis() + durationDays * UserAccount.DAY_MILLIS))
+            val paymentRef = userRef.collection("payments").document(purchase.referenceId)
+            val existingReceiptSnap = paymentRef.get().await()
+
+            val durationDays = if (purchase.cycle == BillingCycle.YEARLY) 365L else 30L
+            val baseTime = purchase.purchaseTimeMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val expiresAt = Timestamp(Date(baseTime + durationDays * UserAccount.DAY_MILLIS))
 
             val claimRef = db.collection("referrals").document(uid)
             val claimSnap = claimRef.get().await()
@@ -1186,25 +1184,19 @@ class StudioRepository(
                 false
             }
 
-            val receiptPayload = mapOf(
-                "userId" to uid,
-                "reference" to reference,
-                "tier" to tier.id,
-                "billingCycle" to cycle.id,
-                "amountKobo" to amountKobo,
-                "currency" to "NGN",
-                "channel" to safeChannel,
-                "status" to "success",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val safeCurrency = purchase.currency
+                .trim()
+                .uppercase()
+                .takeIf { it.matches(Regex("^[A-Z]{3}$")) }
+                ?: "NGN"
+            val fallbackAmountKobo = purchase.tier.priceKobo(purchase.cycle).coerceAtLeast(0L)
 
             val userUpdates = buildMap<String, Any> {
-                put("tier", tier.id)
-                put("billingCycle", cycle.id)
-                put("lastPaymentReference", reference)
-                put("subscriptionStatus", "active")
-                put("autoRenewEnabled", true)
+                put("tier", purchase.tier.id)
+                put("billingCycle", purchase.cycle.id)
+                put("lastPaymentReference", purchase.referenceId)
+                put("subscriptionStatus", if (purchase.isAutoRenewing) "active" else "cancelled")
+                put("autoRenewEnabled", purchase.isAutoRenewing)
                 put("subscriptionExpiresAt", expiresAt)
                 if (shouldQualifyPendingReferral) {
                     put("referralQualified", true)
@@ -1214,13 +1206,34 @@ class StudioRepository(
 
             val batch = db.batch()
             batch.update(userRef, userUpdates)
-            batch.set(paymentRef, receiptPayload)
+
+            if (!existingReceiptSnap.exists()) {
+                val receiptPayload = buildMap<String, Any> {
+                    put("userId", uid)
+                    put("reference", purchase.referenceId)
+                    put("tier", purchase.tier.id)
+                    put("billingCycle", purchase.cycle.id)
+                    put("amountKobo", fallbackAmountKobo)
+                    put("amountMicros", purchase.amountMicros.coerceAtLeast(0L))
+                    put("formattedAmount", purchase.formattedAmount.take(48))
+                    put("currency", safeCurrency)
+                    put("channel", "google_play")
+                    put("productId", purchase.productId.take(80))
+                    put("orderId", (purchase.orderId ?: "").take(100))
+                    put("purchaseToken", purchase.purchaseToken.take(500))
+                    put("status", "success")
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                batch.set(paymentRef, receiptPayload)
+            }
+
             if (shouldQualifyPendingReferral) {
                 batch.update(
                     claimRef,
                     mapOf(
                         "status" to "subscribed",
-                        "subscribedTier" to tier.id,
+                        "subscribedTier" to purchase.tier.id,
                         "qualifiedAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

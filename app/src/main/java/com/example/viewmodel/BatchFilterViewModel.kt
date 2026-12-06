@@ -1,10 +1,15 @@
 package com.example.viewmodel
 
+import android.app.Activity
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.billing.ActivePlayPurchase
+import com.example.billing.PlayBillingManager
+import com.example.billing.PlayPurchaseEvent
 import com.example.data.StudioRepository
 import com.example.model.BatchHistoryEntry
 import com.example.model.BatchPhoto
@@ -13,8 +18,10 @@ import com.example.model.BillingCycle
 import com.example.model.FilenameTemplate
 import com.example.model.FilterAdjustments
 import com.example.model.FilterPreset
-import com.example.model.PaystackCheckoutState
-import com.example.model.PaystackPaymentReceipt
+import com.example.model.PaymentReceipt
+import com.example.model.PlayBillingCheckoutState
+import com.example.model.PlayBillingConnectionStatus
+import com.example.model.PlayBillingOffer
 import com.example.model.ProgressState
 import com.example.model.ReferralClaim
 import com.example.model.SavedFilterPreset
@@ -22,7 +29,6 @@ import com.example.model.StudioGlobalConfig
 import com.example.model.SubscriptionTier
 import com.example.model.UiState
 import com.example.model.UserAccount
-import com.example.paystack.PaystackRepository
 import com.example.processing.BatchExportManager
 import com.example.processing.PhotoFilterEngine
 import com.google.firebase.Firebase
@@ -55,7 +61,7 @@ class BatchFilterViewModel(
     private val filterEngine: PhotoFilterEngine,
     private val exportManager: BatchExportManager,
     private val repository: StudioRepository,
-    private val paystackRepository: PaystackRepository,
+    private val billingManager: PlayBillingManager,
     cacheRootDir: File,
     private val currentUserId: String,
     private val userEmail: String
@@ -66,11 +72,11 @@ class BatchFilterViewModel(
         "batch-filter-studio/user-${currentUserId.take(12)}-${System.currentTimeMillis()}"
     )
 
-    val isPaystackConfigured: Boolean
-        get() = paystackRepository.isConfigured()
+    val isUsingBackendVerifier: Boolean
+        get() = billingManager.isUsingBackendVerifier
 
-    val isUsingBackendProxy: Boolean
-        get() = paystackRepository.isUsingBackendProxy
+    val billingConnectionStatus: StateFlow<PlayBillingConnectionStatus> = billingManager.connectionStatus
+    val billingOffers: StateFlow<Map<Pair<SubscriptionTier, BillingCycle>, PlayBillingOffer>> = billingManager.offers
 
     private val _uiState = MutableStateFlow(BatchUiState())
     val uiState: StateFlow<BatchUiState> = _uiState.asStateFlow()
@@ -131,8 +137,8 @@ class BatchFilterViewModel(
             initialValue = UiState.Loading
         )
 
-    val paymentsState: StateFlow<UiState<List<PaystackPaymentReceipt>>> = repository.observePayments(currentUserId)
-        .map<List<PaystackPaymentReceipt>, UiState<List<PaystackPaymentReceipt>>> { UiState.Success(it) }
+    val paymentsState: StateFlow<UiState<List<PaymentReceipt>>> = repository.observePayments(currentUserId)
+        .map<List<PaymentReceipt>, UiState<List<PaymentReceipt>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
                 .filterIsInstance<FirebaseFirestoreException>()
@@ -175,11 +181,15 @@ class BatchFilterViewModel(
     private val _isClaimingReferral = MutableStateFlow(false)
     val isClaimingReferral: StateFlow<Boolean> = _isClaimingReferral.asStateFlow()
 
+    private val _isRestoringPurchases = MutableStateFlow(false)
+    val isRestoringPurchases: StateFlow<Boolean> = _isRestoringPurchases.asStateFlow()
+
     private var lifetimeSyncAttempted = false
     private var referralQualifyAttempted = false
+    private var pendingUserRestoreToast = false
 
-    private val _paystackCheckoutState = MutableStateFlow<PaystackCheckoutState>(PaystackCheckoutState.Idle)
-    val paystackCheckoutState: StateFlow<PaystackCheckoutState> = _paystackCheckoutState.asStateFlow()
+    private val _billingCheckoutState = MutableStateFlow<PlayBillingCheckoutState>(PlayBillingCheckoutState.Idle)
+    val billingCheckoutState: StateFlow<PlayBillingCheckoutState> = _billingCheckoutState.asStateFlow()
 
     private val _shareZipEvents = MutableSharedFlow<Uri>(extraBufferCapacity = 1)
     val shareZipEvents: SharedFlow<Uri> = _shareZipEvents.asSharedFlow()
@@ -215,6 +225,14 @@ class BatchFilterViewModel(
                         previous.recycle()
                     }
                 }
+        }
+
+        billingManager.connectAndRefresh()
+
+        viewModelScope.launch {
+            billingManager.events.collect { event ->
+                handlePlayPurchaseEvent(event)
+            }
         }
 
         viewModelScope.launch {
@@ -893,12 +911,16 @@ class BatchFilterViewModel(
         }
     }
 
-    fun selectSubscriptionPlan(tier: SubscriptionTier, cycle: BillingCycle) {
+    fun selectSubscriptionPlan(
+        activity: Activity?,
+        tier: SubscriptionTier,
+        cycle: BillingCycle
+    ) {
         if (tier == SubscriptionTier.FREE) {
             viewModelScope.launch {
                 val result = repository.switchToFreeTier(currentUserId, cycle)
                 result.onSuccess {
-                    showToast("Switched to Free plan.")
+                    showToast("Switched to Free plan. Manage any active Google Play renewal in Play Subscriptions.")
                 }.onFailure { err ->
                     showToast("Could not update plan: ${err.localizedMessage ?: "Try again."}")
                 }
@@ -906,189 +928,174 @@ class BatchFilterViewModel(
             return
         }
 
-        if (_paystackCheckoutState.value !is PaystackCheckoutState.Idle &&
-            _paystackCheckoutState.value !is PaystackCheckoutState.Failed
+        val hostActivity = activity
+        if (hostActivity == null) {
+            showToast("Unable to launch Google Play purchase from this screen.")
+            return
+        }
+
+        val currentState = _billingCheckoutState.value
+        if (currentState is PlayBillingCheckoutState.Launching ||
+            currentState is PlayBillingCheckoutState.Verifying
         ) {
             return
         }
 
-        val email = (accountState.value as? UiState.Success)?.data?.email?.takeIf { it.contains("@") }
-            ?: userEmail.takeIf { it.contains("@") }
-        if (email == null) {
-            showToast("A Google account email is required to pay with Paystack.")
-            return
-        }
-
-        if (!paystackRepository.isConfigured()) {
-            showToast("Configure the Paystack Cloud Function URL or add PAYSTACK_SECRET_KEY in AI Studio Secrets.")
-            return
-        }
-
         viewModelScope.launch {
-            _paystackCheckoutState.value = PaystackCheckoutState.Initializing(tier, cycle)
-            val initResult = paystackRepository.initializeTransaction(
-                userId = currentUserId,
-                email = email,
+            _billingCheckoutState.value = PlayBillingCheckoutState.Launching(tier, cycle)
+            val launchResult = billingManager.launchSubscriptionPurchase(
+                activity = hostActivity,
                 tier = tier,
-                cycle = cycle
+                cycle = cycle,
+                firebaseUid = currentUserId
             )
-            initResult.onSuccess { checkout ->
-                _paystackCheckoutState.value = PaystackCheckoutState.AwaitingCheckout(
+            launchResult.onFailure { err ->
+                val msg = err.localizedMessage ?: "Could not open Google Play Billing."
+                _billingCheckoutState.value = PlayBillingCheckoutState.Failed(
                     tier = tier,
                     cycle = cycle,
-                    reference = checkout.reference,
-                    authorizationUrl = checkout.authorizationUrl,
-                    amountNgn = checkout.amountNgn,
-                    amountKobo = checkout.amountKobo
+                    message = msg,
+                    productsNotConfigured = msg.contains("Play Console", ignoreCase = true)
                 )
-            }.onFailure { err ->
-                _paystackCheckoutState.value = PaystackCheckoutState.Idle
-                showToast(err.localizedMessage ?: "Could not start Paystack checkout.")
             }
         }
     }
 
-    fun toggleAutoRenewal(autoRenewEnabled: Boolean) {
+    fun restoreGooglePlayPurchases() {
+        if (_isRestoringPurchases.value) return
+        _isRestoringPurchases.value = true
+        pendingUserRestoreToast = true
         viewModelScope.launch {
-            val proxyResult = paystackRepository.updateRenewalViaProxyIfEnabled(autoRenewEnabled)
-            proxyResult.onSuccess { handledByProxy ->
-                if (handledByProxy) {
-                    showToast(if (autoRenewEnabled) "Auto-renewal resumed." else "Auto-renewal paused.")
-                } else {
-                    repository.updateAutoRenewal(currentUserId, autoRenewEnabled)
-                        .onSuccess {
-                            showToast(if (autoRenewEnabled) "Auto-renewal resumed." else "Auto-renewal paused.")
-                        }
-                        .onFailure { err ->
-                            showToast("Could not update renewal: ${err.localizedMessage ?: "Try again."}")
-                        }
-                }
-            }.onFailure { err ->
-                showToast("Could not update renewal: ${err.localizedMessage ?: "Try again."}")
-            }
+            billingManager.refreshActivePurchases(userInitiatedRestore = true)
+            _isRestoringPurchases.value = false
         }
     }
 
-    fun verifyPaystackCheckout(referenceOverride: String? = null) {
-        val current = _paystackCheckoutState.value
-        val (tier, cycle, reference, authorizationUrl, amountNgn, amountKobo) = when (current) {
-            is PaystackCheckoutState.AwaitingCheckout -> CheckoutParams(
-                current.tier,
-                current.cycle,
-                current.reference,
-                current.authorizationUrl,
-                current.amountNgn,
-                current.amountKobo
-            )
-            is PaystackCheckoutState.Failed -> {
-                val ref = current.reference
-                if (ref.isNullOrBlank()) {
-                    _paystackCheckoutState.value = PaystackCheckoutState.Idle
-                    return
-                }
-                CheckoutParams(
-                    current.tier,
-                    current.cycle,
-                    ref,
-                    current.authorizationUrl,
-                    current.amountNgn,
-                    current.amountKobo
-                )
-            }
-            else -> return
-        }
+    fun refreshBillingCatalogOnResume() {
+        billingManager.connectAndRefresh()
+    }
 
-        val cleanedOverride = referenceOverride?.trim()?.takeIf { it.isNotEmpty() }
-        if (cleanedOverride != null && cleanedOverride != reference) {
-            _paystackCheckoutState.value = PaystackCheckoutState.Failed(
-                tier = tier,
-                cycle = cycle,
-                reference = reference,
-                authorizationUrl = authorizationUrl,
-                amountNgn = amountNgn,
-                amountKobo = amountKobo,
-                message = "Payment callback reference did not match this checkout session. Tap Retry Verify to verify your session."
-            )
-            return
+    fun manageSubscriptionInPlay(context: Context, activeTier: SubscriptionTier?) {
+        runCatching {
+            val intent = billingManager.buildManageSubscriptionIntent(activeTier)
+            context.startActivity(intent)
+        }.onFailure {
+            showToast("Open the Google Play Store app -> Payments & subscriptions -> Subscriptions to manage your plan.")
         }
+    }
 
-        viewModelScope.launch {
-            _paystackCheckoutState.value = PaystackCheckoutState.Verifying(tier, cycle, reference)
-            val verifyResult = paystackRepository.verifyTransaction(
-                userId = currentUserId,
-                reference = reference,
-                tier = tier,
-                cycle = cycle,
-                expectedAmountKobo = amountKobo
-            )
-            verifyResult.onSuccess { verified ->
-                if (verified.handledByBackend) {
-                    _paystackCheckoutState.value = PaystackCheckoutState.Idle
-                    showToast("Payment verified! Switched to ${tier.displayName} (${cycle.label}).")
-                } else {
-                    val saveResult = repository.recordPaystackSubscriptionPayment(
-                        userId = currentUserId,
-                        tier = tier,
-                        cycle = cycle,
-                        reference = verified.reference,
-                        amountKobo = verified.amountKobo,
-                        channel = verified.channel
+    fun dismissBillingCheckout() {
+        _billingCheckoutState.value = PlayBillingCheckoutState.Idle
+    }
+
+    private suspend fun handlePlayPurchaseEvent(event: PlayPurchaseEvent) {
+        when (event) {
+            is PlayPurchaseEvent.VerifiedPurchase -> {
+                val purchase = event.purchase
+                val wasExplicitRestore = pendingUserRestoreToast
+                pendingUserRestoreToast = false
+                _isRestoringPurchases.value = false
+
+                if (!event.fromRestore || wasExplicitRestore) {
+                    _billingCheckoutState.value = PlayBillingCheckoutState.Verifying(
+                        tier = purchase.tier,
+                        cycle = purchase.cycle,
+                        message = "Syncing ${purchase.tier.displayName} (${purchase.cycle.label}) with your OvaAI account…"
                     )
-                    saveResult.onSuccess {
-                        _paystackCheckoutState.value = PaystackCheckoutState.Idle
-                        showToast("Payment verified! Switched to ${tier.displayName} (${cycle.label}).")
-                    }.onFailure { err ->
-                        _paystackCheckoutState.value = PaystackCheckoutState.Failed(
-                            tier = tier,
-                            cycle = cycle,
-                            reference = reference,
-                            authorizationUrl = authorizationUrl,
-                            amountNgn = amountNgn,
-                            amountKobo = amountKobo,
-                            message = err.localizedMessage ?: "Payment succeeded, but saving your plan failed. Tap Retry Verify."
-                        )
-                    }
                 }
-            }.onFailure { err ->
-                _paystackCheckoutState.value = PaystackCheckoutState.Failed(
-                    tier = tier,
-                    cycle = cycle,
-                    reference = reference,
-                    authorizationUrl = authorizationUrl,
-                    amountNgn = amountNgn,
-                    amountKobo = amountKobo,
-                    message = err.localizedMessage ?: "Payment not completed yet."
+
+                syncPlayPurchaseEntitlement(
+                    purchase = purchase,
+                    notifyUser = !event.fromRestore || wasExplicitRestore
                 )
+            }
+
+            is PlayPurchaseEvent.PendingPurchase -> {
+                pendingUserRestoreToast = false
+                _isRestoringPurchases.value = false
+                _billingCheckoutState.value = PlayBillingCheckoutState.Pending(
+                    tier = event.tier,
+                    cycle = event.cycle,
+                    orderId = event.orderId
+                )
+            }
+
+            PlayPurchaseEvent.UserCanceled -> {
+                pendingUserRestoreToast = false
+                _isRestoringPurchases.value = false
+                _billingCheckoutState.value = PlayBillingCheckoutState.Idle
+                showToast("Purchase cancelled.")
+            }
+
+            PlayPurchaseEvent.NoActiveSubscriptionsToRestore -> {
+                pendingUserRestoreToast = false
+                _isRestoringPurchases.value = false
+                showToast("No active Google Play subscriptions found for this Google account.")
+            }
+
+            is PlayPurchaseEvent.Error -> {
+                val wasExplicitRestore = pendingUserRestoreToast
+                pendingUserRestoreToast = false
+                _isRestoringPurchases.value = false
+                if (event.tier != null && event.cycle != null) {
+                    _billingCheckoutState.value = PlayBillingCheckoutState.Failed(
+                        tier = event.tier,
+                        cycle = event.cycle,
+                        message = event.message,
+                        productsNotConfigured = event.productsNotConfigured
+                    )
+                } else if (wasExplicitRestore || _billingCheckoutState.value !is PlayBillingCheckoutState.Idle) {
+                    _billingCheckoutState.value = PlayBillingCheckoutState.Idle
+                    showToast(event.message)
+                }
             }
         }
     }
 
-    fun reopenPaystackCheckout() {
-        val current = _paystackCheckoutState.value
-        if (current is PaystackCheckoutState.Failed && !current.authorizationUrl.isNullOrBlank() && !current.reference.isNullOrBlank()) {
-            _paystackCheckoutState.value = PaystackCheckoutState.AwaitingCheckout(
-                tier = current.tier,
-                cycle = current.cycle,
-                reference = current.reference,
-                authorizationUrl = current.authorizationUrl,
-                amountNgn = current.amountNgn,
-                amountKobo = current.amountKobo
-            )
+    private suspend fun syncPlayPurchaseEntitlement(
+        purchase: ActivePlayPurchase,
+        notifyUser: Boolean
+    ) {
+        val backendResult = billingManager.verifyWithBackendIfConfigured(purchase)
+        val backendFailed = backendResult.exceptionOrNull()
+        if (backendFailed != null) {
+            if (notifyUser) {
+                _billingCheckoutState.value = PlayBillingCheckoutState.Failed(
+                    tier = purchase.tier,
+                    cycle = purchase.cycle,
+                    message = backendFailed.localizedMessage
+                        ?: "Google Play purchase verification failed. Tap Restore purchases to retry."
+                )
+            }
+            return
+        }
+
+        val handledByBackend = backendResult.getOrDefault(false)
+        if (handledByBackend) {
+            _billingCheckoutState.value = PlayBillingCheckoutState.Idle
+            if (notifyUser) {
+                showToast("Google Play subscription active: ${purchase.tier.displayName} (${purchase.cycle.label}).")
+            }
+            return
+        }
+
+        val saveResult = repository.recordPlayBillingSubscription(currentUserId, purchase)
+        saveResult.onSuccess {
+            _billingCheckoutState.value = PlayBillingCheckoutState.Idle
+            if (notifyUser) {
+                showToast("Google Play subscription active: ${purchase.tier.displayName} (${purchase.cycle.label}).")
+            }
+        }.onFailure { err ->
+            if (notifyUser) {
+                _billingCheckoutState.value = PlayBillingCheckoutState.Failed(
+                    tier = purchase.tier,
+                    cycle = purchase.cycle,
+                    message = err.localizedMessage
+                        ?: "Purchase confirmed by Google Play, but syncing your account failed. Tap Restore purchases."
+                )
+            }
         }
     }
-
-    fun dismissPaystackCheckout() {
-        _paystackCheckoutState.value = PaystackCheckoutState.Idle
-    }
-
-    private data class CheckoutParams(
-        val tier: SubscriptionTier,
-        val cycle: BillingCycle,
-        val reference: String,
-        val authorizationUrl: String?,
-        val amountNgn: Int,
-        val amountKobo: Long
-    )
 
     fun deleteHistoryEntry(historyId: String) {
         viewModelScope.launch {
@@ -1143,6 +1150,7 @@ class BatchFilterViewModel(
     override fun onCleared() {
         super.onCleared()
         activeWorkJob?.cancel()
+        billingManager.destroy()
         _previewBitmap.value?.let { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }

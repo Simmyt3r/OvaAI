@@ -413,7 +413,7 @@ fun AdminUserDetailDialog(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = "PAYSTACK RECEIPTS",
+                            text = "BILLING RECEIPTS",
                             style = MaterialTheme.typography.labelSmall,
                             color = StudioColors.TextKicker
                         )
@@ -431,13 +431,12 @@ fun AdminUserDetailDialog(
                         is UiState.Success -> {
                             if (receipts.data.isEmpty()) {
                                 Text(
-                                    text = "No Paystack receipts recorded.",
+                                    text = "No billing receipts recorded.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = StudioColors.TextMuted
                                 )
                             } else {
                                 receipts.data.take(5).forEach { receipt ->
-                                    val ngn = (receipt.amountKobo / 100L).toInt()
                                     val date = receipt.createdAt?.toDate()?.let { dateFormatter.format(it) } ?: "Recent"
                                     Row(
                                         modifier = Modifier
@@ -450,7 +449,7 @@ fun AdminUserDetailDialog(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "${receipt.tier.uppercase()} · ${receipt.billingCycle} · $date",
+                                                text = "${receipt.tier.uppercase()} · ${receipt.billingCycle} · ${receipt.channelDisplayLabel()} · $date",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = StudioColors.TextPrimary
                                             )
@@ -463,7 +462,7 @@ fun AdminUserDetailDialog(
                                             )
                                         }
                                         Text(
-                                            text = "₦${formatter.format(ngn)}",
+                                            text = receipt.displayAmountLabel(),
                                             style = MaterialTheme.typography.labelLarge,
                                             color = StudioColors.Accent
                                         )

@@ -77,6 +77,58 @@ enum class BillingCycle(
     }
 }
 
+object PlayBillingCatalog {
+    const val PRODUCT_PADI = "ovaai_padi"
+    const val PRODUCT_FAMILY = "ovaai_family"
+    const val PRODUCT_ROYAL = "ovaai_royal"
+
+    const val BASE_PLAN_MONTHLY = "monthly"
+    const val BASE_PLAN_YEARLY = "yearly"
+
+    val subscriptionProductIds: List<String> = listOf(
+        PRODUCT_PADI,
+        PRODUCT_FAMILY,
+        PRODUCT_ROYAL
+    )
+
+    fun productIdFor(tier: SubscriptionTier): String? = when (tier) {
+        SubscriptionTier.FREE -> null
+        SubscriptionTier.PADI -> PRODUCT_PADI
+        SubscriptionTier.FAMILY -> PRODUCT_FAMILY
+        SubscriptionTier.ROYAL -> PRODUCT_ROYAL
+    }
+
+    fun basePlanIdFor(cycle: BillingCycle): String = when (cycle) {
+        BillingCycle.MONTHLY -> BASE_PLAN_MONTHLY
+        BillingCycle.YEARLY -> BASE_PLAN_YEARLY
+    }
+
+    fun tierForProductId(productId: String): SubscriptionTier? = when {
+        productId == PRODUCT_PADI || productId.startsWith("${PRODUCT_PADI}_") -> SubscriptionTier.PADI
+        productId == PRODUCT_FAMILY || productId.startsWith("${PRODUCT_FAMILY}_") -> SubscriptionTier.FAMILY
+        productId == PRODUCT_ROYAL || productId.startsWith("${PRODUCT_ROYAL}_") -> SubscriptionTier.ROYAL
+        else -> null
+    }
+}
+
+data class PlayBillingOffer(
+    val tier: SubscriptionTier,
+    val cycle: BillingCycle,
+    val productId: String,
+    val basePlanId: String,
+    val offerToken: String,
+    val formattedPrice: String,
+    val priceAmountMicros: Long,
+    val priceCurrencyCode: String
+)
+
+sealed interface PlayBillingConnectionStatus {
+    data object Connecting : PlayBillingConnectionStatus
+    data object Ready : PlayBillingConnectionStatus
+    data class ProductsNotConfigured(val missingProductIds: List<String>) : PlayBillingConnectionStatus
+    data class Unavailable(val reason: String) : PlayBillingConnectionStatus
+}
+
 @Keep
 @IgnoreExtraProperties
 data class UserAccount(
@@ -230,19 +282,45 @@ data class SavedFilterPreset(
 
 @Keep
 @IgnoreExtraProperties
-data class PaystackPaymentReceipt(
+data class PaymentReceipt(
     @DocumentId val id: String = "",
     val userId: String = "",
     val reference: String = "",
     val tier: String = SubscriptionTier.PADI.id,
     val billingCycle: String = BillingCycle.MONTHLY.id,
     val amountKobo: Long = 0L,
+    val amountMicros: Long = 0L,
+    val formattedAmount: String = "",
     val currency: String = "NGN",
-    val channel: String = "card",
+    val channel: String = "google_play",
+    val productId: String = "",
+    val orderId: String = "",
+    val purchaseToken: String = "",
     val status: String = "success",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun displayAmountLabel(): String {
+        if (formattedAmount.isNotBlank()) return formattedAmount
+        if (amountMicros > 0L && currency.isNotBlank()) {
+            return runCatching {
+                val format = java.text.NumberFormat.getCurrencyInstance(java.util.Locale.getDefault())
+                format.currency = java.util.Currency.getInstance(currency)
+                format.format(amountMicros / 1_000_000.0)
+            }.getOrElse {
+                "$currency ${String.format(java.util.Locale.US, "%.2f", amountMicros / 1_000_000.0)}"
+            }
+        }
+        val ngn = (amountKobo / 100L).toInt()
+        val intFmt = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US)
+        return "₦${intFmt.format(ngn)}"
+    }
+
+    fun channelDisplayLabel(): String = when (channel.lowercase()) {
+        "google_play", "google_play_billing" -> "GOOGLE PLAY"
+        else -> channel.uppercase()
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -346,38 +424,32 @@ data class AdminDashboardMetrics(
     }
 }
 
-sealed interface PaystackCheckoutState {
-    data object Idle : PaystackCheckoutState
+sealed interface PlayBillingCheckoutState {
+    data object Idle : PlayBillingCheckoutState
 
-    data class Initializing(
+    data class Launching(
         val tier: SubscriptionTier,
         val cycle: BillingCycle
-    ) : PaystackCheckoutState
-
-    data class AwaitingCheckout(
-        val tier: SubscriptionTier,
-        val cycle: BillingCycle,
-        val reference: String,
-        val authorizationUrl: String,
-        val amountNgn: Int,
-        val amountKobo: Long
-    ) : PaystackCheckoutState
+    ) : PlayBillingCheckoutState
 
     data class Verifying(
         val tier: SubscriptionTier,
         val cycle: BillingCycle,
-        val reference: String
-    ) : PaystackCheckoutState
+        val message: String
+    ) : PlayBillingCheckoutState
+
+    data class Pending(
+        val tier: SubscriptionTier,
+        val cycle: BillingCycle,
+        val orderId: String?
+    ) : PlayBillingCheckoutState
 
     data class Failed(
         val tier: SubscriptionTier,
         val cycle: BillingCycle,
-        val reference: String?,
-        val authorizationUrl: String?,
-        val amountNgn: Int,
-        val amountKobo: Long,
-        val message: String
-    ) : PaystackCheckoutState
+        val message: String,
+        val productsNotConfigured: Boolean = false
+    ) : PlayBillingCheckoutState
 }
 
 sealed interface UiState<out T> {

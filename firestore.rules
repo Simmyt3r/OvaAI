@@ -109,10 +109,25 @@ service cloud.firestore {
              data.reference is string && isValidId(data.reference) && data.reference == paymentId &&
              data.tier in ['padi', 'family', 'royal'] &&
              data.billingCycle in ['monthly', 'yearly'] &&
-             data.amountKobo is int && matchesPlanAmountKobo(data.tier, data.billingCycle, data.amountKobo) &&
-             data.currency == 'NGN' &&
              data.channel is string && data.channel.size() >= 1 && data.channel.size() <= 40 &&
              data.status == 'success' &&
+             (!('amountMicros' in data) || (data.amountMicros is int && data.amountMicros >= 0 && data.amountMicros <= 10000000000000)) &&
+             (!('formattedAmount' in data) || (data.formattedAmount is string && data.formattedAmount.size() <= 48)) &&
+             (!('productId' in data) || (data.productId is string && data.productId.size() <= 80)) &&
+             (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 100)) &&
+             (!('purchaseToken' in data) || (data.purchaseToken is string && data.purchaseToken.size() <= 500)) &&
+             (
+               (
+                 data.channel == 'google_play' &&
+                 data.currency is string && data.currency.size() == 3 && data.currency.matches('^[A-Z]{3}$') &&
+                 data.amountKobo is int && data.amountKobo >= 0 && data.amountKobo <= 1000000000
+               ) ||
+               (
+                 data.currency == 'NGN' &&
+                 data.amountKobo is int &&
+                 matchesPlanAmountKobo(data.tier, data.billingCycle, data.amountKobo)
+               )
+             ) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -517,7 +532,9 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'reference', 'tier', 'billingCycle',
-                           'amountKobo', 'currency', 'channel', 'status', 'createdAt', 'updatedAt'
+                           'amountKobo', 'amountMicros', 'formattedAmount', 'currency',
+                           'channel', 'productId', 'orderId', 'purchaseToken',
+                           'status', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidPaymentReceipt(incoming(), paymentId);
 

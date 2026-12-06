@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CardGiftcard
@@ -33,10 +34,11 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shop
 import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,8 +77,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.model.BillingCycle
-import com.example.model.PaystackCheckoutState
-import com.example.model.PaystackPaymentReceipt
+import com.example.model.PaymentReceipt
+import com.example.model.PlayBillingCheckoutState
+import com.example.model.PlayBillingConnectionStatus
+import com.example.model.PlayBillingOffer
 import com.example.model.ReferralClaim
 import com.example.model.SubscriptionTier
 import com.example.model.UiState
@@ -89,16 +94,17 @@ import java.util.Locale
 @Composable
 fun AccountPlansScreen(
     accountState: UiState<UserAccount>,
-    paymentsState: UiState<List<PaystackPaymentReceipt>>,
+    paymentsState: UiState<List<PaymentReceipt>>,
     referralsState: UiState<List<ReferralClaim>>,
-    paystackCheckoutState: PaystackCheckoutState,
-    isPaystackConfigured: Boolean,
-    isUsingBackendProxy: Boolean,
+    billingConnectionStatus: PlayBillingConnectionStatus,
+    billingOffers: Map<Pair<SubscriptionTier, BillingCycle>, PlayBillingOffer>,
+    billingCheckoutState: PlayBillingCheckoutState,
+    isUsingBackendVerifier: Boolean,
+    isRestoringPurchases: Boolean,
     isClaimingReferral: Boolean,
     onSelectPlan: (SubscriptionTier, BillingCycle) -> Unit,
-    onToggleAutoRenewal: (Boolean) -> Unit,
-    onVerifyCheckout: (String?) -> Unit,
-    onReopenCheckout: () -> Unit,
+    onRestorePurchases: () -> Unit,
+    onManageInPlay: (SubscriptionTier?) -> Unit,
     onDismissCheckout: () -> Unit,
     onClaimReferralCode: (String) -> Unit,
     onShareReferralInvite: (String) -> Unit,
@@ -110,10 +116,9 @@ fun AccountPlansScreen(
         mutableStateOf(activeAccount?.activeBillingCycle ?: BillingCycle.MONTHLY)
     }
 
-    PaystackCheckoutDialog(
-        checkoutState = paystackCheckoutState,
-        onVerifyNow = onVerifyCheckout,
-        onReopenCheckout = onReopenCheckout,
+    PlayBillingStatusDialog(
+        checkoutState = billingCheckoutState,
+        onRestorePurchases = onRestorePurchases,
         onDismiss = onDismissCheckout
     )
 
@@ -209,19 +214,22 @@ fun AccountPlansScreen(
                     }
 
                     item(key = "subscription_lifecycle_card") {
-                        SubscriptionLifecycleCard(
+                        GooglePlayBillingCard(
                             account = account,
-                            isUsingBackendProxy = isUsingBackendProxy,
-                            onToggleAutoRenewal = onToggleAutoRenewal
+                            connectionStatus = billingConnectionStatus,
+                            isUsingBackendVerifier = isUsingBackendVerifier,
+                            isRestoringPurchases = isRestoringPurchases,
+                            onRestorePurchases = onRestorePurchases,
+                            onManageInPlay = { onManageInPlay(account.subscriptionTier) }
                         )
                     }
 
-                    if (!isPaystackConfigured) {
-                        item(key = "paystack_key_notice") {
+                    if (billingConnectionStatus is PlayBillingConnectionStatus.ProductsNotConfigured) {
+                        item(key = "play_products_notice") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = StudioColors.SkippedBg.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.4f)),
+                                color = StudioColors.AccentTint,
+                                border = BorderStroke(1.dp, StudioColors.AccentBorder),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -230,20 +238,20 @@ fun AccountPlansScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Lock,
+                                        imageVector = Icons.Rounded.Shop,
                                         contentDescription = null,
-                                        tint = StudioColors.SkippedBg,
+                                        tint = StudioColors.Accent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Column {
                                         Text(
-                                            text = stringResource(R.string.paystack_key_missing_title),
+                                            text = stringResource(R.string.play_billing_products_pending_title),
                                             style = MaterialTheme.typography.titleSmall,
-                                            color = StudioColors.SkippedBg
+                                            color = StudioColors.TextPrimary
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = stringResource(R.string.paystack_key_missing_body),
+                                            text = stringResource(R.string.play_billing_products_pending_body),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = StudioColors.TextSoft
                                         )
@@ -266,12 +274,14 @@ fun AccountPlansScreen(
                     ) { tier ->
                         val isCurrent = account.subscriptionTier == tier &&
                             (tier == SubscriptionTier.FREE || account.activeBillingCycle == selectedCycle)
+                        val playOffer = billingOffers[tier to selectedCycle]
                         SubscriptionTierCard(
                             tier = tier,
                             cycle = selectedCycle,
+                            playOffer = playOffer,
                             isCurrent = isCurrent,
-                            isBusy = paystackCheckoutState !is PaystackCheckoutState.Idle &&
-                                paystackCheckoutState !is PaystackCheckoutState.Failed,
+                            isBusy = billingCheckoutState is PlayBillingCheckoutState.Launching ||
+                                billingCheckoutState is PlayBillingCheckoutState.Verifying,
                             onSelect = { onSelectPlan(tier, selectedCycle) }
                         )
                     }
@@ -280,7 +290,7 @@ fun AccountPlansScreen(
                     if (receipts.isNotEmpty()) {
                         item(key = "payments_header") {
                             Text(
-                                text = "PAYSTACK RECEIPTS",
+                                text = "GOOGLE PLAY & BILLING RECEIPTS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StudioColors.TextKicker,
                                 modifier = Modifier.padding(top = 6.dp)
@@ -858,14 +868,33 @@ private fun ReferralRewardsCard(
 }
 
 @Composable
-private fun SubscriptionLifecycleCard(
+private fun GooglePlayBillingCard(
     account: UserAccount,
-    isUsingBackendProxy: Boolean,
-    onToggleAutoRenewal: (Boolean) -> Unit
+    connectionStatus: PlayBillingConnectionStatus,
+    isUsingBackendVerifier: Boolean,
+    isRestoringPurchases: Boolean,
+    onRestorePurchases: () -> Unit,
+    onManageInPlay: () -> Unit
 ) {
     val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
     val expiryText = remember(account.subscriptionExpiresAt) {
         account.subscriptionExpiresAt?.toDate()?.let { dateFormatter.format(it) }
+    }
+
+    val (statusTitle, statusSubtitle) = when (connectionStatus) {
+        PlayBillingConnectionStatus.Connecting ->
+            "Connecting to Google Play…" to "Fetching live subscription prices from Google Play Store."
+        PlayBillingConnectionStatus.Ready ->
+            stringResource(R.string.play_billing_ready_title) to if (isUsingBackendVerifier) {
+                "Verified via Google Play Billing & Cloud Functions."
+            } else {
+                stringResource(R.string.play_billing_ready_body)
+            }
+        is PlayBillingConnectionStatus.ProductsNotConfigured ->
+            "Google Play Connected · Reference Prices" to
+                "Play Console subscriptions (${connectionStatus.missingProductIds.joinToString()}) are awaiting activation."
+        is PlayBillingConnectionStatus.Unavailable ->
+            "Google Play Unavailable" to connectionStatus.reason
     }
 
     StudioPanelCard {
@@ -880,27 +909,27 @@ private fun SubscriptionLifecycleCard(
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.CloudDone,
+                    imageVector = if (connectionStatus is PlayBillingConnectionStatus.Unavailable) {
+                        Icons.Rounded.Schedule
+                    } else {
+                        Icons.Rounded.CloudDone
+                    },
                     contentDescription = null,
-                    tint = StudioColors.Accent,
+                    tint = if (connectionStatus is PlayBillingConnectionStatus.Unavailable) {
+                        StudioColors.SkippedBg
+                    } else {
+                        StudioColors.Accent
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Column {
                     Text(
-                        text = if (isUsingBackendProxy) {
-                            "Cloud Functions Paystack Proxy"
-                        } else {
-                            "Direct Paystack Mode"
-                        },
+                        text = statusTitle,
                         style = MaterialTheme.typography.titleSmall,
                         color = StudioColors.TextPrimary
                     )
                     Text(
-                        text = if (isUsingBackendProxy) {
-                            "Payments verified server-side with webhook sync."
-                        } else {
-                            "Prototype mode · set paystack_backend_url for production webhooks."
-                        },
+                        text = statusSubtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioColors.TextMuted
                     )
@@ -928,62 +957,84 @@ private fun SubscriptionLifecycleCard(
             }
         }
 
-        if (account.isPaidPlan) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        if (account.isPaidPlan && expiryText != null) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = if (account.autoRenewEnabled) {
+                    "Auto-renews via Google Play · Next renewal $expiryText"
+                } else {
+                    "Auto-renewal cancelled · Active until $expiryText"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = StudioColors.TextSoft
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onRestorePurchases,
+                enabled = !isRestoringPurchases,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StudioColors.AccentBorder),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("restore_purchases_button")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (account.autoRenewEnabled) {
-                            "Auto-renewal is ON"
-                        } else {
-                            "Auto-renewal is PAUSED"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = StudioColors.TextPrimary
+                if (isRestoringPurchases) {
+                    CircularProgressIndicator(
+                        color = StudioColors.Accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(15.dp)
                     )
-                    if (expiryText != null) {
-                        Text(
-                            text = if (account.autoRenewEnabled) {
-                                "Next billing date · $expiryText"
-                            } else {
-                                "Access stays active until $expiryText"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioColors.TextMuted
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                OutlinedButton(
-                    onClick = { onToggleAutoRenewal(!account.autoRenewEnabled) },
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, StudioColors.AccentBorder),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("toggle_auto_renew_button")
-                ) {
+                } else {
                     Icon(
-                        imageVector = if (account.autoRenewEnabled) {
-                            Icons.Rounded.PauseCircleOutline
-                        } else {
-                            Icons.Rounded.Autorenew
-                        },
+                        imageVector = Icons.Rounded.Autorenew,
                         contentDescription = null,
                         tint = StudioColors.Accent,
                         modifier = Modifier.size(15.dp)
                     )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isRestoringPurchases) "Restoring…" else stringResource(R.string.play_billing_restore_cta),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (account.isPaidPlan) {
+                OutlinedButton(
+                    onClick = onManageInPlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioColors.BorderLine),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("manage_google_play_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = StudioColors.TextSoft,
+                        modifier = Modifier.size(15.dp)
+                    )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (account.autoRenewEnabled) "Pause renewal" else "Resume renewal",
+                        text = stringResource(R.string.play_billing_manage_cta),
                         style = MaterialTheme.typography.labelMedium,
-                        color = StudioColors.TextPrimary
+                        color = StudioColors.TextSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1040,21 +1091,25 @@ private fun BillingCycleToggle(
 private fun SubscriptionTierCard(
     tier: SubscriptionTier,
     cycle: BillingCycle,
+    playOffer: PlayBillingOffer?,
     isCurrent: Boolean,
     isBusy: Boolean,
     onSelect: () -> Unit
 ) {
     val formatter = remember { NumberFormat.getIntegerInstance(Locale.US) }
     val amountNgn = tier.priceNgn(cycle)
+    val cycleSuffix = if (cycle == BillingCycle.MONTHLY) "month" else "year"
     val priceText = when {
-        tier.monthlyPriceNgn == 0 -> "₦0 / month"
+        tier.monthlyPriceNgn == 0 -> "Free"
+        playOffer != null -> "${playOffer.formattedPrice} / $cycleSuffix"
         cycle == BillingCycle.MONTHLY -> "₦${formatter.format(amountNgn)} / month"
         else -> "₦${formatter.format(amountNgn)} / year"
     }
-    val savingsNote = if (tier.monthlyPriceNgn > 0 && cycle == BillingCycle.YEARLY) {
-        "7% yearly discount · Save ₦${formatter.format(tier.yearlySavingsNgn())}"
-    } else {
-        null
+    val savingsNote = when {
+        tier.monthlyPriceNgn == 0 -> null
+        playOffer != null -> "Google Play · ${playOffer.productId} (${playOffer.basePlanId})"
+        cycle == BillingCycle.YEARLY -> "7% yearly discount · Save ₦${formatter.format(tier.yearlySavingsNgn())}"
+        else -> null
     }
 
     Surface(
@@ -1153,10 +1208,10 @@ private fun SubscriptionTierCard(
                         .height(48.dp)
                         .testTag("select_tier_${tier.id}")
                 ) {
-                    val ctaLabel = if (tier == SubscriptionTier.FREE) {
-                        "Switch to Free"
-                    } else {
-                        "Pay ₦${formatter.format(amountNgn)} with Paystack"
+                    val ctaLabel = when {
+                        tier == SubscriptionTier.FREE -> "Switch to Free"
+                        playOffer != null -> "Subscribe · ${playOffer.formattedPrice} / $cycleSuffix"
+                        else -> "Subscribe with Google Play"
                     }
                     Text(
                         text = ctaLabel,
@@ -1169,12 +1224,10 @@ private fun SubscriptionTierCard(
 }
 
 @Composable
-private fun PaymentReceiptCard(receipt: PaystackPaymentReceipt) {
-    val formatter = remember { NumberFormat.getIntegerInstance(Locale.US) }
+private fun PaymentReceiptCard(receipt: PaymentReceipt) {
     val dateFormatter = remember { SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()) }
     val tier = remember(receipt.tier) { SubscriptionTier.fromId(receipt.tier) }
     val cycle = remember(receipt.billingCycle) { BillingCycle.fromId(receipt.billingCycle) }
-    val amountNgn = (receipt.amountKobo / 100L).toInt()
     val dateText = remember(receipt.createdAt) {
         receipt.createdAt?.toDate()?.let { dateFormatter.format(it) } ?: "Just now"
     }
@@ -1203,12 +1256,12 @@ private fun PaymentReceiptCard(receipt: PaystackPaymentReceipt) {
                         color = StudioColors.TextPrimary
                     )
                     Text(
-                        text = "${receipt.channel.uppercase()} · $dateText",
+                        text = "${receipt.channelDisplayLabel()} · $dateText",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioColors.TextMuted
                     )
                     Text(
-                        text = receipt.reference,
+                        text = receipt.orderId.ifBlank { receipt.reference },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
                         color = StudioColors.TextDim,
                         maxLines = 1,
@@ -1217,10 +1270,123 @@ private fun PaymentReceiptCard(receipt: PaystackPaymentReceipt) {
                 }
             }
             Text(
-                text = "₦${formatter.format(amountNgn)}",
+                text = receipt.displayAmountLabel(),
                 style = MaterialTheme.typography.titleMedium,
                 color = StudioColors.Accent
             )
         }
     }
+}
+
+@Composable
+private fun PlayBillingStatusDialog(
+    checkoutState: PlayBillingCheckoutState,
+    onRestorePurchases: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (checkoutState is PlayBillingCheckoutState.Idle) return
+
+    val dismissable = checkoutState !is PlayBillingCheckoutState.Launching &&
+        checkoutState !is PlayBillingCheckoutState.Verifying
+
+    AlertDialog(
+        onDismissRequest = { if (dismissable) onDismiss() },
+        containerColor = StudioColors.Panel,
+        titleContentColor = StudioColors.TextPrimary,
+        textContentColor = StudioColors.TextSoft,
+        icon = {
+            when (checkoutState) {
+                is PlayBillingCheckoutState.Launching,
+                is PlayBillingCheckoutState.Verifying -> {
+                    CircularProgressIndicator(
+                        color = StudioColors.Accent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                is PlayBillingCheckoutState.Pending -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Schedule,
+                        contentDescription = null,
+                        tint = StudioColors.Accent
+                    )
+                }
+                is PlayBillingCheckoutState.Failed -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Shop,
+                        contentDescription = null,
+                        tint = StudioColors.SkippedBg
+                    )
+                }
+                PlayBillingCheckoutState.Idle -> Unit
+            }
+        },
+        title = {
+            Text(
+                text = when (checkoutState) {
+                    is PlayBillingCheckoutState.Launching -> "Opening Google Play…"
+                    is PlayBillingCheckoutState.Verifying -> "Activating subscription…"
+                    is PlayBillingCheckoutState.Pending -> "Payment pending confirmation"
+                    is PlayBillingCheckoutState.Failed -> "Google Play Billing notice"
+                    PlayBillingCheckoutState.Idle -> ""
+                }
+            )
+        },
+        text = {
+            val detail = when (checkoutState) {
+                is PlayBillingCheckoutState.Launching ->
+                    "Preparing ${checkoutState.tier.displayName} (${checkoutState.cycle.label}) with Google Play Billing."
+                is PlayBillingCheckoutState.Verifying ->
+                    checkoutState.message
+                is PlayBillingCheckoutState.Pending ->
+                    buildString {
+                        append("Your Google Play purchase for ${checkoutState.tier.displayName} (${checkoutState.cycle.label}) is pending payment completion. ")
+                        append("Your plan will activate automatically once Google Play confirms payment.")
+                        if (!checkoutState.orderId.isNullOrBlank()) {
+                            append("\n\nOrder ID: ${checkoutState.orderId}")
+                        }
+                    }
+                is PlayBillingCheckoutState.Failed -> checkoutState.message
+                PlayBillingCheckoutState.Idle -> ""
+            }
+            Text(text = detail, style = MaterialTheme.typography.bodyMedium)
+        },
+        confirmButton = {
+            when (checkoutState) {
+                is PlayBillingCheckoutState.Pending,
+                is PlayBillingCheckoutState.Failed -> {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            if (checkoutState is PlayBillingCheckoutState.Pending ||
+                                !checkoutState.let { it is PlayBillingCheckoutState.Failed && it.productsNotConfigured }
+                            ) {
+                                onRestorePurchases()
+                            }
+                        },
+                        modifier = Modifier.testTag("play_billing_dialog_confirm")
+                    ) {
+                        Text(
+                            text = if (checkoutState is PlayBillingCheckoutState.Failed && checkoutState.productsNotConfigured) {
+                                "OK"
+                            } else {
+                                "Refresh status"
+                            },
+                            color = StudioColors.Accent
+                        )
+                    }
+                }
+                else -> Unit
+            }
+        },
+        dismissButton = {
+            if (dismissable) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("play_billing_dialog_dismiss")
+                ) {
+                    Text("Close", color = StudioColors.TextSoft)
+                }
+            }
+        }
+    )
 }

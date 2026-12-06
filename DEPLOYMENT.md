@@ -1,8 +1,8 @@
 # OvaAI Deployment Guide (SiLab & Co. Technologies Ltd.)
 
 This guide walks through deploying **OvaAI** (`com.aistudio.batchfilter.kmpqzx`) end-to-end:
-1. Deploying Firebase Firestore security rules and Paystack Cloud Functions
-2. Configuring Paystack webhooks and live keys
+1. Deploying Firebase Firestore security rules and Google Play Billing verification Cloud Functions
+2. Creating subscription products & base plans in Google Play Console
 3. Generating a production upload keystore and configuring Google Sign-In SHA-1 fingerprints
 4. Building `.aab` and `.apk` files automatically with GitHub Actions
 5. Publishing to Google Play Console
@@ -29,44 +29,36 @@ firebase use gen-lang-client-0178083294
 firebase deploy --only firestore:rules
 ```
 
-### Step 1.3: Set Paystack Secret Key on Firebase Functions & Deploy
-Store your live (or test) Paystack secret key in Firebase Secret Manager (never commit it to git):
+### Step 1.3: Deploy Google Play Billing Verification Cloud Functions (Optional Server Sync)
 ```bash
 cd functions
 npm install
 npm run build
 cd ..
 
-firebase functions:secrets:set PAYSTACK_SECRET_KEY
-# Paste your Paystack sk_live_... (or sk_test_...) key when prompted
-
 firebase deploy --only functions
 ```
-When deployment finishes, Firebase CLI prints 4 HTTPS function URLs. Note their shared base URL, for example:
+When deployment finishes, copy the base URL, e.g.:
 `https://us-central1-gen-lang-client-0178083294.cloudfunctions.net`
+and set `<string name="billing_backend_url" translatable="false">...</string>` in `app/src/main/res/values/strings.xml` if you want server-side verification via `verifyGooglePlayPurchase`.
 
 ---
 
-## 2. Connect Paystack Webhook & App Backend URL
+## 2. Configure Google Play Billing Subscriptions (Play Console)
 
-1. **Point OvaAI to your Cloud Functions URL**:
-   Open `app/src/main/res/values/strings.xml` and set `paystack_backend_url` to your deployed Cloud Functions base URL (no trailing slash):
-   ```xml
-   <string name="paystack_backend_url" translatable="false">https://us-central1-gen-lang-client-0178083294.cloudfunctions.net</string>
-   ```
-   When `paystack_backend_url` is set, the app routes payment initialization, verification, and auto-renewal through Firebase Cloud Functions (`initializePaystackCheckout`, `verifyPaystackPayment`, `updateSubscriptionRenewal`) instead of needing `PAYSTACK_SECRET_KEY` inside the APK.
-
-2. **Remove client-side `PAYSTACK_SECRET_KEY` for production**:
-   Make sure `.env` (and any GitHub `PAYSTACK_SECRET_KEY` secret) is removed or left unset once `paystack_backend_url` is configured so no Paystack secret key is bundled into your release APK/AAB.
-
-3. **Register Paystack Webhook**:
-   - Log in to **Paystack Dashboard** -> **Settings** -> **API Keys & Webhooks**.
-   - Set **Live Webhook URL** to:
-     `https://<your-region>-gen-lang-client-0178083294.cloudfunctions.net/paystackWebhook`
-   - Set **Callback URL** (if configured in dashboard) to `https://batchfilter.studio/paystack/callback`.
-
-4. **(Production Security Tightening)**:
-   Once `paystack_backend_url` is live and all users are on the backend flow, restrict `firestore.rules` so clients cannot write directly to `users/{userId}/payments/{paymentId}` or upgrade `tier` client-side (leaving those updates exclusively to the Admin SDK in `functions/src/index.ts`), then run `firebase deploy --only firestore:rules`.
+1. Upload your first signed `.aab` build to **Google Play Console -> Testing -> Internal testing** (Google Play requires at least one uploaded bundle with `com.android.vending.BILLING` before configuring subscriptions).
+2. Open **Monetize -> Products -> Subscriptions** and create **3 subscription products** with matching IDs and Base Plans:
+   - **`ovaai_padi`** (Padi — 10 photos/week):
+     - Base plan `monthly` (Monthly auto-renewing)
+     - Base plan `yearly` (Yearly auto-renewing)
+   - **`ovaai_family`** (Family — 30 photos/week):
+     - Base plan `monthly` (Monthly auto-renewing)
+     - Base plan `yearly` (Yearly auto-renewing)
+   - **`ovaai_royal`** (Royal — Unlimited photos):
+     - Base plan `monthly` (Monthly auto-renewing)
+     - Base plan `yearly` (Yearly auto-renewing)
+3. Activate each base plan so Google Play Billing returns localized pricing in the app automatically.
+4. Add license testers in **Play Console -> Setup -> License testing** to test subscriptions free of charge on internal builds.
 
 ---
 
@@ -112,7 +104,6 @@ To sign release `.aab` and `.apk` outputs with your production upload key, add t
 | `UPLOAD_KEY_ALIAS` | For Play Store release | Key alias (e.g., `ovaai-upload`) |
 | `UPLOAD_KEY_PASSWORD` | For Play Store release | Key password chosen during `keytool` |
 | `GOOGLE_SERVICES_JSON_BASE64` | Optional | Base64-encoded updated `app/google-services.json` (if you keep Play SHA-1 updated outside git) |
-| `PAYSTACK_SECRET_KEY` | Optional (testing only) | Only if building a test APK without Cloud Functions; omit in production when `paystack_backend_url` is set |
 
 ### Downloading Built `.aab` and `.apk` Files
 1. Open your repository on GitHub -> **Actions** tab.
@@ -134,7 +125,7 @@ To sign release `.aab` and `.apk` outputs with your production upload key, add t
    - `versionCode` (integer, must increase strictly on every upload, e.g., `2`, `3`, ...)
    - `versionName` (e.g., `"1.1.0"`)
 2. Open **Google Play Console** -> **Create app** -> **OvaAI**.
-3. Complete the store listing, Privacy Policy URL (`https://silabs.com.ng/privacy` or your hosted policy), Data Safety form (declare Google Sign-In email/name, payment history, and local photo processing), and Content Rating.
+3. Complete the store listing, Privacy Policy URL (`https://silabs.com.ng/privacy` or your hosted policy), Data Safety form (declare Google Sign-In email/name, Google Play subscription purchase history, and local photo processing), and Content Rating.
 4. Go to **Testing -> Internal testing** (recommended first) or **Production** -> **Create new release**.
 5. Upload `OvaAI-release.aab` (enable **Play App Signing** when prompted).
 6. **CRITICAL for Google Sign-In**:

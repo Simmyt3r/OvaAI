@@ -63,12 +63,14 @@
     <string name="reuse_look">Reuse look</string>
     <string name="history_empty_title">No batch history yet</string>
     <string name="history_empty_subtitle">Apply a look in Studio and your processed batches will appear here.</string>
-    <string name="billing_preview_note">OvaAI plans are processed and verified via Paystack in Nigerian Naira (NGN) for SiLab &amp; Co. Technologies Ltd. Switching back to Free is immediate.</string>
-    <string name="paystack_backend_url" translatable="false"></string>
-    <string name="paystack_checkout_title">Paystack Checkout</string>
-    <string name="paystack_verify_cta">Verify payment</string>
-    <string name="paystack_key_missing_title">Paystack key or backend URL required</string>
-    <string name="paystack_key_missing_body">Deploy the Paystack Cloud Function URL or add PAYSTACK_SECRET_KEY in AI Studio Secrets.</string>
+    <string name="billing_preview_note">OvaAI subscriptions are processed securely via Google Play Billing for SiLab &amp; Co. Technologies Ltd. You can manage or cancel anytime in Google Play.</string>
+    <string name="billing_backend_url" translatable="false"></string>
+    <string name="play_billing_ready_title">Google Play Billing active</string>
+    <string name="play_billing_ready_body">Subscription prices automatically match your Google Play Store currency and payment methods.</string>
+    <string name="play_billing_products_pending_title">Play Console subscription setup needed</string>
+    <string name="play_billing_products_pending_body">Create active subscriptions ovaai_padi, ovaai_family, and ovaai_royal (monthly &amp; yearly base plans) in Google Play Console to enable in-app purchases.</string>
+    <string name="play_billing_restore_cta">Restore purchases</string>
+    <string name="play_billing_manage_cta">Manage in Google Play</string>
     <string name="live_preview_title">Live before / after</string>
     <string name="live_preview_hint">Drag the divider to compare original vs look</string>
     <string name="fine_tune_title">Fine-tune look</string>

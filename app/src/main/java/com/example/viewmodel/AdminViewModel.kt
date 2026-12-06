@@ -9,7 +9,7 @@ import com.example.model.AdminDashboardMetrics
 import com.example.model.AdminMember
 import com.example.model.BatchHistoryEntry
 import com.example.model.BillingCycle
-import com.example.model.PaystackPaymentReceipt
+import com.example.model.PaymentReceipt
 import com.example.model.StudioGlobalConfig
 import com.example.model.SubscriptionTier
 import com.example.model.UiState
@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 
 data class AdminSelectedUserDetail(
     val user: UserAccount,
-    val payments: UiState<List<PaystackPaymentReceipt>> = UiState.Loading,
+    val payments: UiState<List<PaymentReceipt>> = UiState.Loading,
     val history: UiState<List<BatchHistoryEntry>> = UiState.Loading
 )
 

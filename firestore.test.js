@@ -230,12 +230,38 @@ test("History & Presets subcollections: strict validation and owner isolation", 
   await assertSucceeds(alicePresets.doc("preset_1").delete());
 });
 
-test("Payments subcollection: verified receipt and immutability", async () => {
+test("Payments subcollection: Google Play and verified receipts and immutability", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const alicePayments = aliceDb.collection("users").doc(ALICE_UID).collection("payments");
   const ref = "BFS_1700000001_abcd";
 
   await assertSucceeds(alicePayments.doc(ref).set(validPaymentPayload(ALICE_UID, ref)));
+  await assertSucceeds(
+    alicePayments.doc("GP_GPA_1234_5678").set(
+      validPaymentPayload(ALICE_UID, "GP_GPA_1234_5678", {
+        tier: "family",
+        billingCycle: "monthly",
+        amountKobo: 30000,
+        amountMicros: 2990000,
+        formattedAmount: "$2.99",
+        currency: "USD",
+        channel: "google_play",
+        productId: "ovaai_family",
+        orderId: "GPA.1234-5678",
+        purchaseToken: "tok_google_play_test_12345",
+      })
+    )
+  );
+  await assertFails(
+    alicePayments.doc("GP_bad_currency").set(
+      validPaymentPayload(ALICE_UID, "GP_bad_currency", {
+        tier: "royal",
+        billingCycle: "monthly",
+        currency: "usd",
+        channel: "google_play",
+      })
+    )
+  );
   await assertFails(
     alicePayments.doc("BFS_bad_amount").set(
       validPaymentPayload(ALICE_UID, "BFS_bad_amount", {

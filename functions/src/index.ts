@@ -2,12 +2,10 @@ import * as crypto from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { FieldValue, getFirestore, Timestamp } from "firebase-admin/firestore";
-import { defineSecret } from "firebase-functions/params";
 import { onRequest } from "firebase-functions/v2/https";
 
 const FIRESTORE_DATABASE_ID = "ai-studio-android-ovaai-5345705a-fd68-4795-a468-f990c0355fa5";
-const CALLBACK_URL = "https://batchfilter.studio/paystack/callback";
-const PAYSTACK_SECRET_KEY = defineSecret("PAYSTACK_SECRET_KEY");
+const ANDROID_PACKAGE_NAME = "com.aistudio.batchfilter.kmpqzx";
 
 const app = initializeApp();
 const adminAuth = getAuth(app);
@@ -22,9 +20,14 @@ const PLAN_PRICES_KOBO: Record<PaidTier, Record<BillingCycle, number>> = {
   royal: { monthly: 100000, yearly: 1116000 },
 };
 
+const PRODUCT_TO_TIER: Record<string, PaidTier> = {
+  ovaai_padi: "padi",
+  ovaai_family: "family",
+  ovaai_royal: "royal",
+};
+
 const SAFE_REF_REGEX = /^[a-zA-Z0-9_\-]{6,128}$/;
 const SAFE_UID_REGEX = /^[a-zA-Z0-9_\-]{1,128}$/;
-const SAFE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 class HttpError extends Error {
   constructor(public readonly statusCode: number, message: string) {
@@ -71,22 +74,56 @@ async function assertActiveAccount(uid: string): Promise<void> {
   }
 }
 
-function computeExpiryTimestamp(cycle: BillingCycle): Timestamp {
+function computeExpiryTimestamp(cycle: BillingCycle, expiryMillis?: number): Timestamp {
+  if (expiryMillis && Number.isFinite(expiryMillis) && expiryMillis > Date.now()) {
+    return Timestamp.fromMillis(expiryMillis);
+  }
   const days = cycle === "yearly" ? 365 : 30;
   return Timestamp.fromMillis(Date.now() + days * 24 * 60 * 60 * 1000);
 }
 
-async function activatePaidSubscription(params: {
+function buildSafePlayReference(orderId: unknown, purchaseToken: string): string {
+  if (typeof orderId === "string" && orderId.trim().length >= 6) {
+    const cleaned = orderId.trim().replace(/[^a-zA-Z0-9_\-]/g, "_").replace(/^_+|_+$/g, "");
+    if (cleaned.length >= 6) {
+      return `GP_${cleaned}`.slice(0, 120);
+    }
+  }
+  const digest = crypto.createHash("sha256").update(purchaseToken).digest("hex").slice(0, 24);
+  return `GP_${digest}`;
+}
+
+async function activatePlaySubscription(params: {
   uid: string;
   tier: PaidTier;
   cycle: BillingCycle;
   reference: string;
-  amountKobo: number;
-  channel: string;
+  productId: string;
+  orderId: string;
+  purchaseToken: string;
+  amountMicros: number;
+  currency: string;
+  formattedAmount: string;
+  isAutoRenewing: boolean;
+  expiryMillis?: number;
 }): Promise<void> {
-  const { uid, tier, cycle, reference, amountKobo, channel } = params;
+  const {
+    uid,
+    tier,
+    cycle,
+    reference,
+    productId,
+    orderId,
+    purchaseToken,
+    amountMicros,
+    currency,
+    formattedAmount,
+    isAutoRenewing,
+    expiryMillis,
+  } = params;
+
   if (!isSafeUid(uid) || !SAFE_REF_REGEX.test(reference)) {
-    throw new HttpError(400, "Invalid account or transaction reference.");
+    throw new HttpError(400, "Invalid account or receipt reference.");
   }
 
   const userRef = db.collection("users").doc(uid);
@@ -98,18 +135,15 @@ async function activatePaidSubscription(params: {
     userRef.get(),
     referralRef.get(),
   ]);
-  if (existingReceipt.exists) {
-    return;
-  }
 
   const batch = db.batch();
   const userUpdates: Record<string, unknown> = {
     tier,
     billingCycle: cycle,
     lastPaymentReference: reference,
-    subscriptionStatus: "active",
-    autoRenewEnabled: true,
-    subscriptionExpiresAt: computeExpiryTimestamp(cycle),
+    subscriptionStatus: isAutoRenewing ? "active" : "cancelled",
+    autoRenewEnabled: isAutoRenewing,
+    subscriptionExpiresAt: computeExpiryTimestamp(cycle, expiryMillis),
     updatedAt: FieldValue.serverTimestamp(),
   };
 
@@ -142,274 +176,159 @@ async function activatePaidSubscription(params: {
   }
 
   batch.set(userRef, userUpdates, { merge: true });
-  batch.set(paymentRef, {
-    userId: uid,
-    reference,
-    tier,
-    billingCycle: cycle,
-    amountKobo,
-    currency: "NGN",
-    channel: channel.slice(0, 40) || "card",
-    status: "success",
-    createdAt: FieldValue.serverTimestamp(),
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+
+  if (!existingReceipt.exists) {
+    const safeCurrency = /^[A-Z]{3}$/.test(currency) ? currency : "NGN";
+    batch.set(paymentRef, {
+      userId: uid,
+      reference,
+      tier,
+      billingCycle: cycle,
+      amountKobo: PLAN_PRICES_KOBO[tier][cycle],
+      amountMicros: Math.max(0, Math.floor(amountMicros)),
+      formattedAmount: formattedAmount.slice(0, 48),
+      currency: safeCurrency,
+      channel: "google_play",
+      productId: productId.slice(0, 80),
+      orderId: orderId.slice(0, 100),
+      purchaseToken: purchaseToken.slice(0, 500),
+      status: "success",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+  }
+
   await batch.commit();
 }
 
-export const initializePaystackCheckout = onRequest(
-  { secrets: [PAYSTACK_SECRET_KEY] },
-  async (req, res) => {
-    if (req.method !== "POST") {
-      res.status(405).json({ error: "Method not allowed" });
-      return;
-    }
-
-    try {
-      const caller = await requireFirebaseUser(req.headers.authorization);
-      await assertActiveAccount(caller.uid);
-
-      const { tier, billingCycle, email } = req.body ?? {};
-      if (!isPaidTier(tier) || !isBillingCycle(billingCycle)) {
-        res.status(400).json({ error: "Invalid tier or billing cycle." });
-        return;
-      }
-
-      const rawEmail = typeof email === "string" ? email.trim() : caller.email?.trim() ?? "";
-      if (!rawEmail || rawEmail.length > 200 || !SAFE_EMAIL_REGEX.test(rawEmail)) {
-        res.status(400).json({ error: "A valid email address is required." });
-        return;
-      }
-
-      const amountKobo = PLAN_PRICES_KOBO[tier][billingCycle];
-      const reference = `BFS_${Date.now()}_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
-      const optionalPlanCode = process.env[`PAYSTACK_PLAN_${tier.toUpperCase()}_${billingCycle.toUpperCase()}`];
-
-      const payload: Record<string, unknown> = {
-        email: rawEmail,
-        amount: amountKobo,
-        currency: "NGN",
-        reference,
-        callback_url: CALLBACK_URL,
-        metadata: {
-          user_id: caller.uid,
-          tier,
-          billing_cycle: billingCycle,
-        },
-      };
-      if (optionalPlanCode) {
-        payload.plan = optionalPlanCode;
-      }
-
-      const paystackRes = await fetch("https://api.paystack.co/transaction/initialize", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY.value()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-
-      const body = (await paystackRes.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: { authorization_url?: string; reference?: string };
-      };
-
-      if (!paystackRes.ok || !body.status || !body.data?.authorization_url) {
-        res.status(400).json({ error: body.message ?? "Could not initialize Paystack checkout." });
-        return;
-      }
-
-      res.json({
-        reference: body.data.reference ?? reference,
-        authorizationUrl: body.data.authorization_url,
-        amountNgn: Math.floor(amountKobo / 100),
-        amountKobo,
-      });
-    } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message });
-        return;
-      }
-      res.status(500).json({ error: "Unable to initialize Paystack checkout." });
-    }
+export const verifyGooglePlayPurchase = onRequest(async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ error: "Method not allowed" });
+    return;
   }
-);
 
-export const verifyPaystackPayment = onRequest(
-  { secrets: [PAYSTACK_SECRET_KEY] },
-  async (req, res) => {
-    if (req.method !== "POST") {
-      res.status(405).json({ error: "Method not allowed" });
+  try {
+    const caller = await requireFirebaseUser(req.headers.authorization);
+    await assertActiveAccount(caller.uid);
+
+    const {
+      productId,
+      basePlanId,
+      purchaseToken,
+      orderId,
+      reference,
+      tier,
+      billingCycle,
+      amountMicros,
+      currency,
+      formattedAmount,
+      isAutoRenewing,
+    } = req.body ?? {};
+
+    if (
+      typeof productId !== "string" ||
+      typeof purchaseToken !== "string" ||
+      purchaseToken.trim().length < 10
+    ) {
+      res.status(400).json({ error: "Invalid Google Play purchase token or productId." });
       return;
     }
 
-    try {
-      const caller = await requireFirebaseUser(req.headers.authorization);
-      await assertActiveAccount(caller.uid);
+    const mappedTier = PRODUCT_TO_TIER[productId] ?? (isPaidTier(tier) ? tier : null);
+    if (!mappedTier) {
+      res.status(400).json({ error: `Unrecognized subscription product: ${productId}` });
+      return;
+    }
 
-      const { reference, tier, billingCycle } = req.body ?? {};
-      if (
-        typeof reference !== "string" ||
-        !SAFE_REF_REGEX.test(reference) ||
-        !isPaidTier(tier) ||
-        !isBillingCycle(billingCycle)
-      ) {
-        res.status(400).json({ error: "Invalid verification parameters." });
-        return;
-      }
+    const mappedCycle: BillingCycle =
+      basePlanId === "yearly" || billingCycle === "yearly" ? "yearly" : "monthly";
 
-      const expectedKobo = PLAN_PRICES_KOBO[tier][billingCycle];
-      const verifyRes = await fetch(
-        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${PAYSTACK_SECRET_KEY.value()}`,
-          },
-        }
-      );
+    const safeRef =
+      typeof reference === "string" && SAFE_REF_REGEX.test(reference)
+        ? reference
+        : buildSafePlayReference(orderId, purchaseToken);
 
-      const body = (await verifyRes.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: {
-          status?: string;
-          amount?: number;
-          currency?: string;
-          reference?: string;
-          channel?: string;
-          metadata?: { user_id?: unknown; tier?: unknown; billing_cycle?: unknown };
-        };
-      };
+    let verifiedAutoRenew = typeof isAutoRenewing === "boolean" ? isAutoRenewing : true;
+    let verifiedExpiryMillis: number | undefined;
 
-      const tx = body.data;
-      if (!verifyRes.ok || !body.status || !tx || tx.status !== "success") {
-        res.status(400).json({ error: body.message ?? "Payment not completed yet." });
-        return;
-      }
-
-      if (tx.currency !== "NGN" || (tx.amount ?? 0) < expectedKobo || tx.reference !== reference) {
-        res.status(400).json({ error: "Verified transaction amount or currency mismatch." });
-        return;
-      }
-
-      if (!isSafeUid(tx.metadata?.user_id) || tx.metadata.user_id !== caller.uid) {
-        res.status(403).json({ error: "Transaction does not belong to the signed-in user." });
-        return;
-      }
-
-      if (
-        (tx.metadata?.tier !== undefined && tx.metadata.tier !== tier) ||
-        (tx.metadata?.billing_cycle !== undefined && tx.metadata.billing_cycle !== billingCycle)
-      ) {
-        res.status(400).json({ error: "Transaction plan metadata mismatch." });
-        return;
-      }
-
-      const channel = tx.channel ?? "card";
-      await activatePaidSubscription({
-        uid: caller.uid,
-        tier,
-        cycle: billingCycle,
-        reference,
-        amountKobo: expectedKobo,
-        channel,
+    // Optional Google Play Developer API server verification when ANDROID_PUBLISHER_BEARER or OAuth access is configured
+    const publisherAccessToken = process.env.ANDROID_PUBLISHER_ACCESS_TOKEN?.trim();
+    if (publisherAccessToken) {
+      const apiUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${ANDROID_PACKAGE_NAME}/purchases/subscriptionsv2/tokens/${encodeURIComponent(
+        purchaseToken.trim()
+      )}`;
+      const playRes = await fetch(apiUrl, {
+        headers: { Authorization: `Bearer ${publisherAccessToken}` },
       });
 
-      res.json({
-        reference,
-        amountKobo: expectedKobo,
-        channel,
-        status: "success",
-      });
-    } catch (err) {
-      if (err instanceof HttpError) {
-        res.status(err.statusCode).json({ error: err.message });
+      if (!playRes.ok) {
+        const errBody = await playRes.text();
+        res.status(400).json({
+          error: `Google Play Developer API verification failed (${playRes.status}): ${errBody.slice(0, 160)}`,
+        });
         return;
       }
-      res.status(500).json({ error: "Payment verification failed." });
-    }
-  }
-);
 
-export const paystackWebhook = onRequest(
-  { secrets: [PAYSTACK_SECRET_KEY] },
-  async (req, res) => {
-    if (req.method !== "POST") {
-      res.status(405).send("Method Not Allowed");
-      return;
-    }
-
-    const signature = req.headers["x-paystack-signature"];
-    if (typeof signature !== "string" || !req.rawBody) {
-      res.status(401).send("Missing signature");
-      return;
-    }
-
-    const expectedHash = crypto
-      .createHmac("sha512", PAYSTACK_SECRET_KEY.value())
-      .update(req.rawBody)
-      .digest("hex");
-
-    const sigBuf = Buffer.from(signature, "utf8");
-    const expectedBuf = Buffer.from(expectedHash, "utf8");
-    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-      res.status(401).send("Invalid signature");
-      return;
-    }
-
-    const event = req.body as {
-      event?: string;
-      data?: {
-        reference?: string;
-        amount?: number;
-        currency?: string;
-        channel?: string;
-        metadata?: { user_id?: unknown; tier?: unknown; billing_cycle?: unknown };
+      const playData = (await playRes.json()) as {
+        subscriptionState?: string;
+        lineItems?: Array<{
+          productId?: string;
+          expiryTime?: string;
+          autoRenewingPlan?: { autoRenewEnabled?: boolean };
+        }>;
       };
-    };
 
-    const data = event.data;
-    const uid = data?.metadata?.user_id;
-    if (event.event === "charge.success" && data?.reference && SAFE_REF_REGEX.test(data.reference)) {
-      const tier = data.metadata?.tier;
-      const cycle = data.metadata?.billing_cycle;
-      if (isSafeUid(uid) && isPaidTier(tier) && isBillingCycle(cycle)) {
-        const expectedKobo = PLAN_PRICES_KOBO[tier][cycle];
-        if (data.currency === "NGN" && (data.amount ?? 0) >= expectedKobo) {
-          await activatePaidSubscription({
-            uid,
-            tier,
-            cycle,
-            reference: data.reference,
-            amountKobo: expectedKobo,
-            channel: data.channel ?? "card",
-          });
+      const state = playData.subscriptionState ?? "";
+      const isEntitled =
+        state === "SUBSCRIPTION_STATE_ACTIVE" ||
+        state === "SUBSCRIPTION_STATE_IN_GRACE_PERIOD";
+      if (!isEntitled) {
+        res.status(400).json({ error: `Subscription is not active (${state || "unknown"}).` });
+        return;
+      }
+
+      const firstItem = playData.lineItems?.[0];
+      if (firstItem?.expiryTime) {
+        const parsedMs = Date.parse(firstItem.expiryTime);
+        if (Number.isFinite(parsedMs)) {
+          verifiedExpiryMillis = parsedMs;
         }
       }
-    } else if (event.event === "subscription.disable" && isSafeUid(uid)) {
-      await db.collection("users").doc(uid).set(
-        {
-          autoRenewEnabled: false,
-          subscriptionStatus: "cancelled",
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
-    } else if (event.event === "invoice.payment_failed" && isSafeUid(uid)) {
-      await db.collection("users").doc(uid).set(
-        {
-          subscriptionStatus: "past_due",
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      if (typeof firstItem?.autoRenewingPlan?.autoRenewEnabled === "boolean") {
+        verifiedAutoRenew = firstItem.autoRenewingPlan.autoRenewEnabled;
+      }
     }
 
-    res.status(200).send("OK");
+    await activatePlaySubscription({
+      uid: caller.uid,
+      tier: mappedTier,
+      cycle: mappedCycle,
+      reference: safeRef,
+      productId,
+      orderId: typeof orderId === "string" ? orderId : "",
+      purchaseToken: purchaseToken.trim(),
+      amountMicros: typeof amountMicros === "number" ? amountMicros : 0,
+      currency: typeof currency === "string" ? currency.toUpperCase() : "NGN",
+      formattedAmount: typeof formattedAmount === "string" ? formattedAmount : "",
+      isAutoRenewing: verifiedAutoRenew,
+      expiryMillis: verifiedExpiryMillis,
+    });
+
+    res.json({
+      ok: true,
+      reference: safeRef,
+      tier: mappedTier,
+      billingCycle: mappedCycle,
+      status: "success",
+    });
+  } catch (err) {
+    if (err instanceof HttpError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: "Google Play purchase verification failed." });
   }
-);
+});
 
 export const updateSubscriptionRenewal = onRequest(async (req, res) => {
   if (req.method !== "POST") {
