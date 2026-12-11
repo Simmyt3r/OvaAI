@@ -951,6 +951,7 @@ private fun AuthenticatedStudioShell(
                                 billingConnectionStatus = billingConnectionStatus,
                                 billingOffers = billingOffers,
                                 billingCheckoutState = billingCheckoutState,
+                                subscriptionsEnabled = globalConfig.subscriptionsEnabled,
                                 isUsingBackendVerifier = viewModel.isUsingBackendVerifier,
                                 isRestoringPurchases = isRestoringPurchases,
                                 isClaimingReferral = isClaimingReferral,

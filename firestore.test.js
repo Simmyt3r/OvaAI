@@ -147,7 +147,8 @@ test("Owner user account: create, Paystack-verified upgrade, renewal toggle, fre
     aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, { accountStatus: "suspended" }))
   );
 
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID)));
+  const aliceInitial = validUserPayload(ALICE_UID);
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(aliceInitial));
   await assertFails(aliceDb.collection("users").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
 
@@ -203,11 +204,172 @@ test("Owner user account: create, Paystack-verified upgrade, renewal toggle, fre
     })
   );
 
-  // Valid weekly quota increment
+  // Valid weekly quota increment within active week (weekStartedAt preserved)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       weeklyUsedCount: 1,
+      weekStartedAt: aliceInitial.weekStartedAt,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Owner weekly quota rules: enforce monotonic increment and 7-day reset window", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const activeWeekStart = new Date(Date.now() - 2 * oneDayMs);
+  const nearlyExpiredStart = new Date(Date.now() - (7 * oneDayMs - 60 * 60 * 1000));
+  const expiredWeekStart = new Date(Date.now() - (7 * oneDayMs + 2 * 60 * 1000));
+
+  // Cannot create account with pre-tampered negative or non-zero weeklyUsedCount
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(validUserPayload(ALICE_UID, { weeklyUsedCount: 1 }))
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserPayload(ALICE_UID, { weekStartedAt: activeWeekStart })
+    )
+  );
+
+  // Free user cannot change weekStartedAt mid-week
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 1,
       weekStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Free user can increment 0 -> 1 while preserving weekStartedAt
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 1,
+      weekStartedAt: activeWeekStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Free user cannot exceed weekly limit (1 -> 2)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 2,
+      weekStartedAt: activeWeekStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cannot reset weeklyUsedCount back to 0 before 7 days elapse
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Cannot backdate weekStartedAt to bypass 7-day wait
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: expiredWeekStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Even at 6 days 23 hours, reset must fail
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({
+      tier: "padi",
+      weeklyUsedCount: 5,
+      weekStartedAt: nearlyExpiredStart,
+    });
+  });
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Padi user cannot decrement weeklyUsedCount mid-week (5 -> 2)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 2,
+      weekStartedAt: nearlyExpiredStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Once >= 7 days have elapsed, owner cannot reset while keeping old weekStartedAt or backdating it > 5m
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({
+      tier: "padi",
+      weeklyUsedCount: 10,
+      weekStartedAt: expiredWeekStart,
+    });
+  });
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: expiredWeekStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: new Date(Date.now() - 10 * 60 * 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Legitimate reset to 0 after >= 7 days (ensureUserAccount path) succeeds
+  const freshResetAt = new Date(Date.now() - 1000);
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 0,
+      weekStartedAt: freshResetAt,
+      updatedAt: freshResetAt,
+    })
+  );
+
+  // Legitimate reset directly to batch count after >= 7 days (recordBatchProcessed path) succeeds
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({
+      tier: "padi",
+      weeklyUsedCount: 9,
+      weekStartedAt: expiredWeekStart,
+    });
+  });
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 4,
+      weekStartedAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Unlimited tier (royal) can increment up to +500 per batch, but cannot jump +501
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({
+      tier: "royal",
+      weeklyUsedCount: 10,
+      weekStartedAt: activeWeekStart,
+    });
+  });
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 511,
+      weekStartedAt: activeWeekStart,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      weeklyUsedCount: 510,
+      weekStartedAt: activeWeekStart,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -357,11 +519,30 @@ test("Admin RBAC: email verification guard, directory reads, user management, te
   // Audit logs are immutable
   await assertFails(ownerAdminDb.collection("admin_audit_logs").doc("log_1").delete());
 
-  // Global config: admin can write, signed-in user can read 'global', regular user cannot write
+  // Global config: admin can write (including subscriptionsEnabled toggle), signed-in user can read 'global', regular user cannot write
   await assertSucceeds(
     ownerAdminDb.collection("app_config").doc("global").set({
       announcementText: "Scheduled filter upgrade complete!",
       maintenanceMode: false,
+      subscriptionsEnabled: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: past,
+    })
+  );
+  await assertSucceeds(
+    ownerAdminDb.collection("app_config").doc("global").set({
+      announcementText: "Paid plans are now open!",
+      maintenanceMode: false,
+      subscriptionsEnabled: true,
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    ownerAdminDb.collection("app_config").doc("global").set({
+      announcementText: "Bad type",
+      maintenanceMode: false,
+      subscriptionsEnabled: "yes",
       updatedByUid: ADMIN_UID,
       updatedAt: past,
     })
@@ -371,6 +552,7 @@ test("Admin RBAC: email verification guard, directory reads, user management, te
     aliceDb.collection("app_config").doc("global").set({
       announcementText: "Hacked",
       maintenanceMode: true,
+      subscriptionsEnabled: true,
       updatedByUid: ALICE_UID,
       updatedAt: past,
     })

@@ -555,13 +555,29 @@ class BatchFilterViewModel(
         val remaining = account.remainingWeeklyQuota()
         if (remaining != null && total > remaining) {
             val tierName = account.subscriptionTier.displayName
-            val msg = if (remaining == 0) {
-                "Weekly limit reached on $tierName plan. Upgrade to process more photos."
+            val subscriptionsOpen = globalConfigState.value.subscriptionsEnabled
+            val msg = if (subscriptionsOpen) {
+                if (remaining == 0) {
+                    "Weekly limit reached on $tierName plan. Upgrade to process more photos."
+                } else {
+                    "$remaining photo(s) left this week on $tierName. Upgrade or select fewer photos."
+                }
             } else {
-                "$remaining photo(s) left this week on $tierName. Upgrade or select fewer photos."
+                val resetDays = account.daysUntilReset()
+                if (remaining == 0) {
+                    if (resetDays <= 1) {
+                        "Weekly $tierName limit reached. Your allowance resets within 1 day."
+                    } else {
+                        "Weekly $tierName limit reached. Resets in $resetDays days."
+                    }
+                } else {
+                    "$remaining photo(s) left this week on $tierName. Select fewer photos."
+                }
             }
             showToast(msg)
-            _upgradePromptEvents.tryEmit(msg)
+            if (subscriptionsOpen) {
+                _upgradePromptEvents.tryEmit(msg)
+            }
             return
         }
 
@@ -925,6 +941,11 @@ class BatchFilterViewModel(
                     showToast("Could not update plan: ${err.localizedMessage ?: "Try again."}")
                 }
             }
+            return
+        }
+
+        if (!globalConfigState.value.subscriptionsEnabled) {
+            showToast("Subscriptions are currently turned off. All accounts start on the Free plan.")
             return
         }
 

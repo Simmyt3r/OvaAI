@@ -11,7 +11,8 @@
     <string name="eyebrow_privacy">YOUR PHOTOS STAY ON YOUR DEVICE</string>
     <string name="hero_title_line1">One look.</string>
     <string name="hero_title_line2">Every photo.</string>
-    <string name="hero_subtitle">Give 10, 20 or more pictures the same finish. Select your photos, choose a look, and export the whole batch.</string>
+    <string name="hero_subtitle">Remove AI label from your pictures and give 10, 20 or more photos the same finish. Select your photos, choose a look, and export the whole batch.</string>
+    <string name="pill_remove_ai_label">Remove AI label from your pictures</string>
     <string name="pill_full_res">Full-resolution export</string>
     <string name="pill_no_watermark">No watermark</string>
     <string name="pill_offline">Works offline</string>
@@ -59,6 +60,8 @@
     <string name="auth_cta_google">Continue with Google</string>
     <string name="guest_learn_ai_cta">Learn AI Photo Editing Free (No Sign-Up)</string>
     <string name="auth_subtitle">Sign up or sign in with Google to save your editing history, track your weekly photo allowance, download your AI certificate, and manage your OvaAI plan.</string>
+    <string name="auth_benefit_ai_label_title">Remove AI label from your pictures</string>
+    <string name="auth_benefit_ai_label_subtitle">Re-encode pictures locally to strip embedded AI tags and metadata cleanly with no watermark.</string>
     <string name="sign_out">Sign out</string>
     <string name="reuse_look">Reuse look</string>
     <string name="history_empty_title">No batch history yet</string>
@@ -84,4 +87,8 @@
     <string name="admin_verified_badge">VERIFIED ADMIN</string>
     <string name="account_suspended_banner">This account is suspended. Batch processing is disabled until an administrator reactivates your account.</string>
     <string name="maintenance_mode_banner">OvaAI maintenance mode is active. Batch exports are temporarily paused.</string>
+    <string name="free_launch_mode_title">Free Launch Mode Active</string>
+    <string name="free_launch_mode_body">OvaAI is open for free users right now. Enjoy weekly batch photo editing, AI Photo School tutorials, and verifiable certificates with no subscription required.</string>
+    <string name="account_header_free">Profile &amp; Free Plan</string>
+    <string name="account_header_paid">Profile &amp; Subscription</string>
 </resources>

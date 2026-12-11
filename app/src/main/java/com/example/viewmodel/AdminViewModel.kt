@@ -265,11 +265,22 @@ class AdminViewModel(
         }
     }
 
-    fun saveGlobalConfig(announcementText: String, maintenanceMode: Boolean) {
+    fun saveGlobalConfig(
+        announcementText: String,
+        maintenanceMode: Boolean,
+        subscriptionsEnabled: Boolean
+    ) {
         runMutation {
-            repository.adminSaveGlobalConfig(adminUid, adminEmail, announcementText, maintenanceMode)
+            repository.adminSaveGlobalConfig(
+                adminUid = adminUid,
+                adminEmail = adminEmail,
+                announcementText = announcementText,
+                maintenanceMode = maintenanceMode,
+                subscriptionsEnabled = subscriptionsEnabled
+            )
                 .onSuccess {
-                    _statusFeedback.value = "Saved global studio configuration."
+                    val subLabel = if (subscriptionsEnabled) "ON" else "OFF (Free launch)"
+                    _statusFeedback.value = "Saved studio settings · Subscriptions: $subLabel."
                 }
                 .onFailure { err ->
                     _statusFeedback.value = err.localizedMessage ?: "Could not save global config."

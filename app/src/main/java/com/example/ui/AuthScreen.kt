@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.WorkspacePremium
@@ -183,6 +184,12 @@ fun AuthScreen(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "On-device batch filtering",
                         subtitle = "Your photos are edited locally on your phone with 7 studio presets."
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    AuthBenefitRow(
+                        icon = Icons.Rounded.AutoFixHigh,
+                        title = stringResource(R.string.auth_benefit_ai_label_title),
+                        subtitle = stringResource(R.string.auth_benefit_ai_label_subtitle)
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     AuthBenefitRow(

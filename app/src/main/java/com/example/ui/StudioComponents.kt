@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DarkMode
@@ -306,6 +307,10 @@ fun StudioHeroSection() {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            HeroFeaturePill(
+                icon = Icons.Rounded.AutoFixHigh,
+                label = stringResource(R.string.pill_remove_ai_label)
+            )
             HeroFeaturePill(
                 icon = Icons.Rounded.AutoAwesome,
                 label = stringResource(R.string.pill_full_res)

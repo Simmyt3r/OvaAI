@@ -143,13 +143,19 @@ class StudioRepository(
                         ).await()
                     }
                     if (!existing.isSuspended && existing.isWeekExpired()) {
-                        docRef.update(
-                            mapOf(
-                                "weeklyUsedCount" to 0L,
-                                "weekStartedAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        ).await()
+                        try {
+                            docRef.update(
+                                mapOf(
+                                    "weeklyUsedCount" to 0L,
+                                    "weekStartedAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+                        }
                     }
                     if (!existing.isSuspended && existing.referralCount >= UserAccount.LIFETIME_REFERRAL_GOAL && !existing.lifetimeAccess) {
                         docRef.update(
@@ -993,7 +999,8 @@ class StudioRepository(
         adminUid: String,
         adminEmail: String,
         announcementText: String,
-        maintenanceMode: Boolean
+        maintenanceMode: Boolean,
+        subscriptionsEnabled: Boolean
     ): Result<Unit> {
         val path = "app_config/global"
         return try {
@@ -1010,12 +1017,15 @@ class StudioRepository(
                 mapOf(
                     "announcementText" to safeBanner,
                     "maintenanceMode" to maintenanceMode,
+                    "subscriptionsEnabled" to subscriptionsEnabled,
                     "updatedByUid" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
             val summary = buildString {
-                append("Updated global config · maintenance=")
+                append("Updated global config · subscriptions=")
+                append(if (subscriptionsEnabled) "ON" else "OFF")
+                append(" · maintenance=")
                 append(if (maintenanceMode) "ON" else "OFF")
                 if (safeBanner.isNotEmpty()) append(" · banner set") else append(" · banner cleared")
             }.take(280)

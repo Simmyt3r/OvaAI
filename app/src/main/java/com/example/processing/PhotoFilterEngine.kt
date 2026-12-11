@@ -85,36 +85,6 @@ class PhotoFilterEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             if (!outputDir.exists()) outputDir.mkdirs()
 
-            val presetUnchanged = filter == FilterPreset.Original || strength <= 0f
-            val unchanged = presetUnchanged && adjustments.isDefault && !watermarkEnabled
-
-            if (unchanged) {
-                val ext = getOriginalExtension(photo.displayName, photo.mimeType)
-                val fileName = File(
-                    buildOutputFileName(
-                        index = index,
-                        originalName = photo.displayName,
-                        filter = filter,
-                        template = filenameTemplate,
-                        customPrefix = customPrefix,
-                        ext = ext
-                    )
-                ).name
-                val outFile = resolveConfinedOutputFile(outputDir, fileName)
-                try {
-                    copyOriginalBytes(context.contentResolver, photo.sourceUri, outFile)
-                } catch (t: Throwable) {
-                    outFile.delete()
-                    throw t
-                }
-                return@withContext EditedPhotoResult(
-                    file = outFile,
-                    fileName = fileName,
-                    mimeType = photo.mimeType,
-                    cacheBust = System.currentTimeMillis()
-                )
-            }
-
             val maxEdge = if (fullResolution) Int.MAX_VALUE else FAST_HIGH_RES_MAX_EDGE
             val srcBitmap = decodeBitmapCapped(photo.sourceUri, maxEdge)
             var outBitmap: Bitmap? = null
@@ -349,14 +319,6 @@ class PhotoFilterEngine(private val context: Context) {
         return rotated
     }
 
-    private fun copyOriginalBytes(resolver: ContentResolver, uri: Uri, dest: File) {
-        resolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(dest).use { output ->
-                input.copyTo(output, bufferSize = 32 * 1024)
-            }
-        } ?: throw IllegalStateException("Could not read original photo.")
-    }
-
     companion object {
         const val FAST_HIGH_RES_MAX_EDGE = 2560
         const val PREVIEW_MAX_EDGE = 720
@@ -410,23 +372,6 @@ class PhotoFilterEngine(private val context: Context) {
                 "Refusing output path outside session export directory."
             }
             return target
-        }
-
-        fun getOriginalExtension(filename: String, mime: String): String {
-            val leafName = File(filename).name
-            val match = Regex("\\.([a-zA-Z0-9]{1,8})$").find(leafName)
-            if (match != null) {
-                return match.groupValues[1].lowercase()
-                    .replace("jpeg", "jpg")
-                    .ifEmpty { "jpg" }
-            }
-            val mimeExt = mime.substringAfter('/', "jpg")
-                .substringBefore(';')
-                .lowercase()
-                .replace(Regex("[^a-z0-9]"), "")
-                .replace("jpeg", "jpg")
-                .take(8)
-            return mimeExt.ifEmpty { "jpg" }
         }
 
         private fun preferredOutputMime(inputMime: String, hasAlpha: Boolean): String = when (inputMime) {

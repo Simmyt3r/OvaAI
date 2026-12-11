@@ -445,6 +445,10 @@
           "type": "boolean",
           "description": "When true, new batch processing is temporarily paused with a notice."
         },
+        "subscriptionsEnabled": {
+          "type": "boolean",
+          "description": "When true, paid subscription plans and Google Play upgrades are enabled; defaults to false for free-user launch."
+        },
         "updatedByUid": {
           "type": "string",
           "description": "UID of the admin who last saved global configuration."

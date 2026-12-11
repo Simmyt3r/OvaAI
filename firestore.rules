@@ -156,6 +156,7 @@ service cloud.firestore {
     function isValidAppConfig(data) {
       return data.announcementText is string && data.announcementText.size() <= 180 &&
              data.maintenanceMode is bool &&
+             (!('subscriptionsEnabled' in data) || data.subscriptionsEnabled is bool) &&
              data.updatedByUid is string && isValidId(data.updatedByUid) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -230,7 +231,7 @@ service cloud.firestore {
                                  'announcementText', 'maintenanceMode', 'updatedByUid', 'updatedAt'
                                ]) &&
                                incoming().keys().hasOnly([
-                                 'announcementText', 'maintenanceMode', 'updatedByUid', 'updatedAt'
+                                 'announcementText', 'maintenanceMode', 'subscriptionsEnabled', 'updatedByUid', 'updatedAt'
                                ]) &&
                                isValidAppConfig(incoming());
 
@@ -335,11 +336,37 @@ service cloud.firestore {
              );
     }
 
+    function isValidWeeklyQuotaUpdate(inc, ext) {
+      return (
+        ext.tier == 'royal' ||
+        ('lifetimeAccess' in ext && ext.lifetimeAccess == true) ||
+        ('referralCount' in ext && ext.referralCount >= 100) ||
+        (ext.tier == 'free' && inc.weeklyUsedCount <= 1) ||
+        (ext.tier == 'padi' && inc.weeklyUsedCount <= 10) ||
+        (ext.tier == 'family' && inc.weeklyUsedCount <= 30)
+      ) && (
+        (
+          inc.weekStartedAt == ext.weekStartedAt &&
+          inc.weeklyUsedCount > ext.weeklyUsedCount &&
+          inc.weeklyUsedCount <= ext.weeklyUsedCount + 500
+        ) ||
+        (
+          request.time >= ext.weekStartedAt + duration.value(7, 'd') &&
+          inc.weekStartedAt > ext.weekStartedAt &&
+          inc.weekStartedAt >= request.time - duration.value(5, 'm') &&
+          inc.weeklyUsedCount <= 500
+        )
+      );
+    }
+
     function canOwnerUpdateUser(userId, changed, inc, ext) {
       return request.auth.uid == userId &&
              (!('accountStatus' in ext) || ext.accountStatus == 'active') &&
              (
-               changed.hasOnly(['weeklyUsedCount', 'weekStartedAt', 'updatedAt']) ||
+               (
+                 changed.hasOnly(['weeklyUsedCount', 'weekStartedAt', 'updatedAt']) &&
+                 isValidWeeklyQuotaUpdate(inc, ext)
+               ) ||
                changed.hasOnly(['autoRenewEnabled', 'subscriptionStatus', 'updatedAt']) ||
                changed.hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) ||
                (
@@ -432,6 +459,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().tier == 'free' &&
+                       incoming().weeklyUsedCount == 0 &&
                        (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
                        (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
                        (!('referralQualified' in incoming()) || incoming().referralQualified == false) &&

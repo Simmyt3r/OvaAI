@@ -354,6 +354,7 @@ data class AdminAuditLog(
 data class StudioGlobalConfig(
     val announcementText: String = "",
     val maintenanceMode: Boolean = false,
+    val subscriptionsEnabled: Boolean = false,
     val updatedByUid: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

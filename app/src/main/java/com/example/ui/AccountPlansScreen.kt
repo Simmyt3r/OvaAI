@@ -99,6 +99,7 @@ fun AccountPlansScreen(
     billingConnectionStatus: PlayBillingConnectionStatus,
     billingOffers: Map<Pair<SubscriptionTier, BillingCycle>, PlayBillingOffer>,
     billingCheckoutState: PlayBillingCheckoutState,
+    subscriptionsEnabled: Boolean,
     isUsingBackendVerifier: Boolean,
     isRestoringPurchases: Boolean,
     isClaimingReferral: Boolean,
@@ -142,7 +143,9 @@ fun AccountPlansScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Profile & Subscription",
+                        text = stringResource(
+                            if (subscriptionsEnabled) R.string.account_header_paid else R.string.account_header_free
+                        ),
                         style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp),
                         color = StudioColors.TextPrimary
                     )
@@ -213,77 +216,87 @@ fun AccountPlansScreen(
                         )
                     }
 
-                    item(key = "subscription_lifecycle_card") {
-                        GooglePlayBillingCard(
-                            account = account,
-                            connectionStatus = billingConnectionStatus,
-                            isUsingBackendVerifier = isUsingBackendVerifier,
-                            isRestoringPurchases = isRestoringPurchases,
-                            onRestorePurchases = onRestorePurchases,
-                            onManageInPlay = { onManageInPlay(account.subscriptionTier) }
-                        )
-                    }
+                    if (subscriptionsEnabled) {
+                        item(key = "subscription_lifecycle_card") {
+                            GooglePlayBillingCard(
+                                account = account,
+                                connectionStatus = billingConnectionStatus,
+                                isUsingBackendVerifier = isUsingBackendVerifier,
+                                isRestoringPurchases = isRestoringPurchases,
+                                onRestorePurchases = onRestorePurchases,
+                                onManageInPlay = { onManageInPlay(account.subscriptionTier) }
+                            )
+                        }
 
-                    if (billingConnectionStatus is PlayBillingConnectionStatus.ProductsNotConfigured) {
-                        item(key = "play_products_notice") {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = StudioColors.AccentTint,
-                                border = BorderStroke(1.dp, StudioColors.AccentBorder),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        if (billingConnectionStatus is PlayBillingConnectionStatus.ProductsNotConfigured) {
+                            item(key = "play_products_notice") {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = StudioColors.AccentTint,
+                                    border = BorderStroke(1.dp, StudioColors.AccentBorder),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Shop,
-                                        contentDescription = null,
-                                        tint = StudioColors.Accent,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = stringResource(R.string.play_billing_products_pending_title),
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = StudioColors.TextPrimary
+                                    Row(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shop,
+                                            contentDescription = null,
+                                            tint = StudioColors.Accent,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = stringResource(R.string.play_billing_products_pending_body),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = StudioColors.TextSoft
-                                        )
+                                        Column {
+                                            Text(
+                                                text = stringResource(R.string.play_billing_products_pending_title),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = StudioColors.TextPrimary
+                                            )
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = stringResource(R.string.play_billing_products_pending_body),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = StudioColors.TextSoft
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    item(key = "billing_toggle") {
-                        BillingCycleToggle(
-                            selectedCycle = selectedCycle,
-                            onCycleSelected = { selectedCycle = it }
-                        )
-                    }
+                        item(key = "billing_toggle") {
+                            BillingCycleToggle(
+                                selectedCycle = selectedCycle,
+                                onCycleSelected = { selectedCycle = it }
+                            )
+                        }
 
-                    items(
-                        items = SubscriptionTier.entries,
-                        key = { it.id }
-                    ) { tier ->
-                        val isCurrent = account.subscriptionTier == tier &&
-                            (tier == SubscriptionTier.FREE || account.activeBillingCycle == selectedCycle)
-                        val playOffer = billingOffers[tier to selectedCycle]
-                        SubscriptionTierCard(
-                            tier = tier,
-                            cycle = selectedCycle,
-                            playOffer = playOffer,
-                            isCurrent = isCurrent,
-                            isBusy = billingCheckoutState is PlayBillingCheckoutState.Launching ||
-                                billingCheckoutState is PlayBillingCheckoutState.Verifying,
-                            onSelect = { onSelectPlan(tier, selectedCycle) }
-                        )
+                        items(
+                            items = SubscriptionTier.entries,
+                            key = { it.id }
+                        ) { tier ->
+                            val isCurrent = account.subscriptionTier == tier &&
+                                (tier == SubscriptionTier.FREE || account.activeBillingCycle == selectedCycle)
+                            val playOffer = billingOffers[tier to selectedCycle]
+                            SubscriptionTierCard(
+                                tier = tier,
+                                cycle = selectedCycle,
+                                playOffer = playOffer,
+                                isCurrent = isCurrent,
+                                isBusy = billingCheckoutState is PlayBillingCheckoutState.Launching ||
+                                    billingCheckoutState is PlayBillingCheckoutState.Verifying,
+                                onSelect = { onSelectPlan(tier, selectedCycle) }
+                            )
+                        }
+                    } else {
+                        item(key = "free_launch_mode_card") {
+                            FreeLaunchModeCard(
+                                account = account,
+                                onSwitchToFree = { onSelectPlan(SubscriptionTier.FREE, selectedCycle) },
+                                onManageInPlay = { onManageInPlay(account.subscriptionTier) }
+                            )
+                        }
                     }
 
                     val receipts = (paymentsState as? UiState.Success)?.data.orEmpty()
@@ -304,16 +317,18 @@ fun AccountPlansScreen(
                         }
                     }
 
-                    item(key = "billing_note") {
-                        Text(
-                            text = stringResource(R.string.billing_preview_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = StudioColors.TextDim,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                        )
+                    if (subscriptionsEnabled) {
+                        item(key = "billing_note") {
+                            Text(
+                                text = stringResource(R.string.billing_preview_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioColors.TextDim,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1035,6 +1050,117 @@ private fun GooglePlayBillingCard(
                         color = StudioColors.TextSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FreeLaunchModeCard(
+    account: UserAccount,
+    onSwitchToFree: () -> Unit,
+    onManageInPlay: () -> Unit
+) {
+    StudioPanelCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("free_launch_mode_card"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(StudioColors.AccentTint)
+                        .border(1.dp, StudioColors.AccentBorder, RoundedCornerShape(11.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = StudioColors.Accent,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column {
+                    Text(
+                        text = "PLANS & UPGRADES",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = StudioColors.TextKicker
+                    )
+                    Text(
+                        text = stringResource(R.string.free_launch_mode_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StudioColors.TextPrimary
+                    )
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = StudioColors.AccentTint,
+                border = BorderStroke(1.dp, StudioColors.AccentBorder)
+            ) {
+                Text(
+                    text = "FREE ACCESS",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = StudioColors.Accent,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Text(
+            text = stringResource(R.string.free_launch_mode_body),
+            style = MaterialTheme.typography.bodySmall,
+            color = StudioColors.TextSoft
+        )
+
+        if (account.isPaidPlan) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSwitchToFree,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioColors.BorderLine),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("free_mode_switch_free_button")
+                ) {
+                    Text(
+                        text = "Switch to Free",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioColors.TextPrimary
+                    )
+                }
+                OutlinedButton(
+                    onClick = onManageInPlay,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, StudioColors.AccentBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("free_mode_manage_play_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.play_billing_manage_cta),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = StudioColors.Accent
                     )
                 }
             }

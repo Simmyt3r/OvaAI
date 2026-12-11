@@ -123,7 +123,7 @@ fun AdminDashboardScreen(
     onSetUserLifetimeAccess: (UserAccount, Boolean) -> Unit,
     onGrantAdminAccess: (String, String, String) -> Unit,
     onRevokeAdminAccess: (AdminMember) -> Unit,
-    onSaveGlobalConfig: (String, Boolean) -> Unit
+    onSaveGlobalConfig: (String, Boolean, Boolean) -> Unit
 ) {
     var activeSection by rememberSaveable { mutableStateOf(AdminSection.OVERVIEW) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -731,22 +731,98 @@ private fun TierBarRow(label: String, count: Int, total: Int, barColor: Color) {
 private fun GlobalStudioConfigCard(
     config: StudioGlobalConfig,
     isMutating: Boolean,
-    onSave: (String, Boolean) -> Unit
+    onSave: (String, Boolean, Boolean) -> Unit
 ) {
     var bannerText by remember(config.announcementText) { mutableStateOf(config.announcementText) }
     var maintenanceMode by remember(config.maintenanceMode) { mutableStateOf(config.maintenanceMode) }
+    var subscriptionsEnabled by remember(config.subscriptionsEnabled) { mutableStateOf(config.subscriptionsEnabled) }
 
-    LaunchedEffect(config.announcementText, config.maintenanceMode) {
+    LaunchedEffect(config.announcementText, config.maintenanceMode, config.subscriptionsEnabled) {
         bannerText = config.announcementText
         maintenanceMode = config.maintenanceMode
+        subscriptionsEnabled = config.subscriptionsEnabled
     }
 
     StudioPanelCard {
-        Text(
-            text = "STUDIO SYSTEM CONTROLS",
-            style = MaterialTheme.typography.labelSmall,
-            color = StudioColors.TextKicker
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "STUDIO SYSTEM CONTROLS",
+                style = MaterialTheme.typography.labelSmall,
+                color = StudioColors.TextKicker
+            )
+            Surface(
+                shape = CircleShape,
+                color = if (subscriptionsEnabled) StudioColors.AccentTint else StudioColors.CountPillBg,
+                border = BorderStroke(
+                    1.dp,
+                    if (subscriptionsEnabled) StudioColors.AccentBorder else StudioColors.BorderLine
+                )
+            ) {
+                Text(
+                    text = if (subscriptionsEnabled) "SUBS LIVE" else "FREE LAUNCH",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                    color = if (subscriptionsEnabled) StudioColors.Accent else StudioColors.TextSoft,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(StudioColors.SurfaceInset)
+                .border(
+                    1.dp,
+                    if (subscriptionsEnabled) StudioColors.AccentBorder else StudioColors.BorderLine,
+                    RoundedCornerShape(12.dp)
+                )
+                .clickable(enabled = !isMutating) {
+                    val next = !subscriptionsEnabled
+                    subscriptionsEnabled = next
+                    onSave(bannerText, maintenanceMode, next)
+                }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Paid subscriptions",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = StudioColors.TextPrimary
+                )
+                Text(
+                    text = if (subscriptionsEnabled) {
+                        "On — Padi, Family & Royal plans are available for purchase"
+                    } else {
+                        "Off — Free launch mode (all new users start free; upgrades hidden)"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (subscriptionsEnabled) StudioColors.Accent else StudioColors.TextMuted
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Switch(
+                checked = subscriptionsEnabled,
+                onCheckedChange = { next ->
+                    subscriptionsEnabled = next
+                    onSave(bannerText, maintenanceMode, next)
+                },
+                enabled = !isMutating,
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = StudioColors.AccentOn,
+                    checkedTrackColor = StudioColors.Accent
+                ),
+                modifier = Modifier.testTag("admin_subscriptions_switch")
+            )
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
 
         Row(
@@ -776,6 +852,7 @@ private fun GlobalStudioConfigCard(
                     color = if (maintenanceMode) StudioColors.SkippedBg else StudioColors.TextMuted
                 )
             }
+            Spacer(modifier = Modifier.width(10.dp))
             Switch(
                 checked = maintenanceMode,
                 onCheckedChange = { maintenanceMode = it },
@@ -815,7 +892,7 @@ private fun GlobalStudioConfigCard(
             OutlinedButton(
                 onClick = {
                     bannerText = ""
-                    onSave("", maintenanceMode)
+                    onSave("", maintenanceMode, subscriptionsEnabled)
                 },
                 enabled = !isMutating && bannerText.isNotEmpty(),
                 shape = RoundedCornerShape(10.dp),
@@ -825,7 +902,7 @@ private fun GlobalStudioConfigCard(
                 Text("Clear banner", color = StudioColors.TextSoft)
             }
             Button(
-                onClick = { onSave(bannerText, maintenanceMode) },
+                onClick = { onSave(bannerText, maintenanceMode, subscriptionsEnabled) },
                 enabled = !isMutating,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
