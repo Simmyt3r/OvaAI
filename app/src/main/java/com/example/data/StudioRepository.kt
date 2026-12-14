@@ -24,6 +24,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -32,8 +33,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
 
 class StudioRepository(
     private val db: FirebaseFirestore,
@@ -86,24 +91,54 @@ class StudioRepository(
         )
     }
 
-    fun generateReferralCode(uid: String): String {
-        val alphanumeric = uid.replace(Regex("[^A-Za-z0-9]"), "").uppercase()
-        val suffix = alphanumeric.take(9).padEnd(9, '7')
-        return "OVA$suffix"
+    fun generateReferralCode(uid: String, salt: Int = 0): String {
+        val input = if (salt == 0) uid else "$uid:$salt"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02X".format(it) }
+        return "OVA${hex.take(9)}"
     }
 
-    suspend fun ensureUserAccount(user: FirebaseUser): Result<Unit> {
+    private fun DocumentSnapshot.toUserAccountOrNull(): UserAccount? {
+        val parsed = toObject(
+            UserAccount::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        ) ?: return null
+        return if (parsed.userId.isBlank()) parsed.copy(userId = id) else parsed
+    }
+
+    private suspend fun pickAvailableReferralCode(uid: String): String {
+        for (salt in 0..4) {
+            val candidate = generateReferralCode(uid, salt)
+            val snap = runCatching {
+                db.collection("referral_codes").document(candidate).get().await()
+            }.getOrNull()
+            if (snap == null || !snap.exists() || snap.getString("userId") == uid) {
+                return candidate
+            }
+        }
+        return generateReferralCode(uid)
+    }
+
+    suspend fun ensureUserAccount(user: FirebaseUser): Result<Unit> = ensureUserMutex(user.uid).withLock {
         val uid = user.uid
         val docRef = db.collection("users").document(uid)
-        return try {
-            val snapshot = docRef.get().await()
+        try {
+            val snapshot = try {
+                docRef.get(Source.SERVER).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                docRef.get().await()
+            }
+
             val safeName = (user.displayName?.takeIf { it.isNotBlank() } ?: "OvaAI Creator").take(100)
-            val safeEmail = (user.email ?: "").take(200)
+            val safeEmail = (user.email ?: "").trim().take(200)
             val safePhoto = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }?.take(500)
-            val defaultCode = generateReferralCode(uid)
-            var activeCode = defaultCode
+            var activeCode = generateReferralCode(uid)
 
             if (!snapshot.exists()) {
+                activeCode = pickAvailableReferralCode(uid)
                 val payload = buildMap<String, Any> {
                     put("userId", uid)
                     put("email", safeEmail)
@@ -115,7 +150,7 @@ class StudioRepository(
                     put("accountStatus", "active")
                     put("autoRenewEnabled", true)
                     put("weeklyUsedCount", 0L)
-                    put("referralCode", defaultCode)
+                    put("referralCode", activeCode)
                     put("referralCount", 0L)
                     put("referralQualified", false)
                     put("lifetimeAccess", false)
@@ -123,26 +158,61 @@ class StudioRepository(
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
-                docRef.set(payload).await()
+                val existingCodeFromRace = db.runTransaction { tx ->
+                    val currentSnap = tx.get(docRef)
+                    if (!currentSnap.exists()) {
+                        tx.set(docRef, payload)
+                        null
+                    } else {
+                        currentSnap.getString("referralCode")
+                    }
+                }.await()
+                if (!existingCodeFromRace.isNullOrBlank()) {
+                    activeCode = existingCodeFromRace
+                }
             } else {
-                val existing = snapshot.toObject(
-                    UserAccount::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
+                val existing = snapshot.toUserAccountOrNull()
+                val hasValidAnchor = snapshot.getString("userId")?.isNotBlank() == true &&
+                    snapshot.getTimestamp("createdAt") != null
                 if (existing != null) {
                     if (existing.referralCode.isNotBlank()) {
                         activeCode = existing.referralCode
-                    } else if (!existing.isSuspended) {
+                    } else if (!existing.isSuspended && hasValidAnchor) {
+                        activeCode = pickAvailableReferralCode(uid)
                         docRef.update(
                             mapOf(
-                                "referralCode" to defaultCode,
+                                "referralCode" to activeCode,
                                 "referralCount" to existing.referralCount.coerceAtLeast(0L),
                                 "lifetimeAccess" to existing.lifetimeAccess,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         ).await()
                     }
-                    if (!existing.isSuspended && existing.isWeekExpired()) {
+                    if (!existing.isSuspended && hasValidAnchor) {
+                        val profileUpdates = buildMap<String, Any?> {
+                            if (safeName != "OvaAI Creator" && safeName != existing.displayName) {
+                                put("displayName", safeName)
+                            }
+                            if (safeEmail.isNotBlank() && safeEmail != existing.email) {
+                                put("email", safeEmail)
+                            }
+                            if (safePhoto != null && safePhoto != existing.photoUrl) {
+                                put("photoUrl", safePhoto)
+                            }
+                        }
+                        if (profileUpdates.isNotEmpty()) {
+                            try {
+                                docRef.update(
+                                    profileUpdates + ("updatedAt" to FieldValue.serverTimestamp())
+                                ).await()
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (e: Exception) {
+                                handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+                            }
+                        }
+                    }
+                    if (!existing.isSuspended && hasValidAnchor && existing.isWeekExpired()) {
                         try {
                             docRef.update(
                                 mapOf(
@@ -157,7 +227,9 @@ class StudioRepository(
                             handleFirestoreError(e, OperationType.WRITE, docRef.path)
                         }
                     }
-                    if (!existing.isSuspended && existing.referralCount >= UserAccount.LIFETIME_REFERRAL_GOAL && !existing.lifetimeAccess) {
+                    if (!existing.isSuspended && hasValidAnchor &&
+                        existing.referralCount >= UserAccount.LIFETIME_REFERRAL_GOAL && !existing.lifetimeAccess
+                    ) {
                         docRef.update(
                             mapOf(
                                 "lifetimeAccess" to true,
@@ -383,12 +455,7 @@ class StudioRepository(
         val docRef = db.collection("users").document(userId)
         emitAll(
             docRef.snapshots()
-                .map { snapshot ->
-                    snapshot.toObject(
-                        UserAccount::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snapshot -> snapshot.toUserAccountOrNull() }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -497,10 +564,7 @@ class StudioRepository(
                 .orderBy("updatedAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
-                        UserAccount::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snapshot.documents.mapNotNull { doc -> doc.toUserAccountOrNull() }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -524,10 +588,13 @@ class StudioRepository(
                 .orderBy("createdAt", Query.Direction.DESCENDING)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
-                        AdminMember::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
+                    snapshot.documents.mapNotNull { doc ->
+                        val parsed = doc.toObject(
+                            AdminMember::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ) ?: return@mapNotNull null
+                        if (parsed.userId.isBlank()) parsed.copy(userId = doc.id) else parsed
+                    }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -915,6 +982,16 @@ class StudioRepository(
             require(safeUid.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) { "Invalid Firebase UID format." }
             val safeEmail = targetEmail.trim().take(200)
             require(safeEmail.length >= 3 && safeEmail.contains("@")) { "Enter a valid email address." }
+            require(!safeEmail.equals(OWNER_ADMIN_EMAIL, ignoreCase = true)) {
+                "Primary owner email already has permanent Admin access."
+            }
+            val existingAdmins = db.collection("admins").get().await()
+            val duplicateAdmin = existingAdmins.documents.firstOrNull { doc ->
+                doc.id == safeUid || doc.getString("email").equals(safeEmail, ignoreCase = true)
+            }
+            require(duplicateAdmin == null) {
+                "An Admin entry for $safeEmail is already registered."
+            }
             val safeName = targetDisplayName.trim().ifEmpty { safeEmail.substringBefore("@") }.take(100)
 
             val adminRef = db.collection("admins").document(safeUid)
@@ -954,6 +1031,141 @@ class StudioRepository(
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }
+    }
+
+    suspend fun adminMergeDuplicateAccounts(
+        adminUid: String,
+        adminEmail: String,
+        primaryUser: UserAccount,
+        duplicateUsers: List<UserAccount>
+    ): Result<Int> {
+        val path = "users/${primaryUser.userId}"
+        return try {
+            val uid = requireUserId()
+            check(uid == adminUid) { "Admin UID mismatch." }
+            require(primaryUser.userId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) {
+                "Primary user ID is invalid."
+            }
+            val duplicates = duplicateUsers
+                .filter { it.userId.isNotBlank() && it.userId != primaryUser.userId }
+                .distinctBy { it.userId }
+            require(duplicates.isNotEmpty()) { "No duplicate accounts selected to merge." }
+            require(duplicates.none { it.userId == uid }) {
+                "Your active Admin account cannot be deleted during a merge; select it as the primary account instead."
+            }
+            duplicates.forEach { dup ->
+                require(dup.userId.matches(Regex("^[a-zA-Z0-9_\\-]{1,128}$"))) {
+                    "Duplicate account ID ${dup.userId} is invalid."
+                }
+            }
+
+            val allAccounts = listOf(primaryUser) + duplicates
+            val bestPaid = allAccounts
+                .filter { it.isPaidPlan }
+                .maxWithOrNull(
+                    compareBy<UserAccount>(
+                        { if (it.subscriptionStatus == "active") 1 else 0 },
+                        { tierPriority(it.subscriptionTier) },
+                        { it.subscriptionExpiresAt?.toDate()?.time ?: 0L }
+                    )
+                )
+
+            val mergedTier = bestPaid?.tier ?: SubscriptionTier.FREE.id
+            val mergedCycle = bestPaid?.billingCycle ?: primaryUser.billingCycle
+            val mergedStatus = if (bestPaid != null) {
+                if (allAccounts.any { it.isPaidPlan && it.subscriptionStatus == "active" }) "active"
+                else bestPaid.subscriptionStatus
+            } else {
+                "active"
+            }
+            val mergedAutoRenew = if (bestPaid != null) {
+                allAccounts.any { it.isPaidPlan && it.autoRenewEnabled }
+            } else {
+                true
+            }
+            val mergedExpiry = if (bestPaid != null) {
+                allAccounts.mapNotNull { it.subscriptionExpiresAt }.maxByOrNull { it.toDate().time }
+            } else {
+                null
+            }
+            val mergedPaymentRef = bestPaid?.lastPaymentReference
+                ?: allAccounts.firstNotNullOfOrNull { it.lastPaymentReference }
+
+            val mergedReferralCount = allAccounts.sumOf { it.referralCount.coerceAtLeast(0L) }
+                .coerceAtMost(1_000_000L)
+            val mergedReferralQualified = allAccounts.any { it.referralQualified }
+            val mergedLifetime = allAccounts.any { it.lifetimeAccess } ||
+                mergedReferralCount >= UserAccount.LIFETIME_REFERRAL_GOAL
+            val mergedLifetimeSource: String? = when {
+                !mergedLifetime -> null
+                allAccounts.any { it.lifetimeSource == "admin_grant" } -> "admin_grant"
+                else -> "referral_100"
+            }
+            val mergedWeeklyUsed = allAccounts.sumOf { it.effectiveWeeklyUsed().toLong() }
+                .coerceIn(0L, 100_000L)
+            val activeWeekStart: Any = allAccounts
+                .filter { !it.isWeekExpired() && it.weekStartedAt != null }
+                .minByOrNull { it.weekStartedAt!!.toDate().time }
+                ?.weekStartedAt
+                ?: FieldValue.serverTimestamp()
+
+            val primaryRef = db.collection("users").document(primaryUser.userId)
+            val auditRef = db.collection("admin_audit_logs").document()
+
+            val primaryUpdates = buildMap<String, Any?> {
+                put("tier", mergedTier)
+                put("billingCycle", mergedCycle)
+                put("subscriptionStatus", mergedStatus)
+                put("autoRenewEnabled", mergedAutoRenew)
+                put("subscriptionExpiresAt", mergedExpiry)
+                if (mergedPaymentRef != null) {
+                    put("lastPaymentReference", mergedPaymentRef)
+                }
+                put("weeklyUsedCount", mergedWeeklyUsed)
+                put("weekStartedAt", activeWeekStart)
+                put("referralCount", mergedReferralCount)
+                put("referralQualified", mergedReferralQualified)
+                put("lifetimeAccess", mergedLifetime)
+                put("lifetimeSource", mergedLifetimeSource)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+
+            val batch = db.batch()
+            batch.update(primaryRef, primaryUpdates)
+            duplicates.forEach { dup ->
+                batch.delete(db.collection("users").document(dup.userId))
+            }
+            val targetEmail = primaryUser.email.ifBlank {
+                duplicates.firstOrNull { it.email.isNotBlank() }?.email.orEmpty()
+            }.take(200)
+            batch.set(
+                auditRef,
+                mapOf(
+                    "adminUid" to uid,
+                    "adminEmail" to adminEmail.take(200),
+                    "action" to "account_merged",
+                    "targetUserId" to primaryUser.userId,
+                    "targetEmail" to targetEmail,
+                    "summary" to "Merged ${duplicates.size} duplicate account(s) into ${primaryUser.displayName} (${primaryUser.userId.take(8)})".take(280),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(duplicates.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun tierPriority(tier: SubscriptionTier): Int = when (tier) {
+        SubscriptionTier.FREE -> 0
+        SubscriptionTier.PADI -> 1
+        SubscriptionTier.FAMILY -> 2
+        SubscriptionTier.ROYAL -> 3
     }
 
     suspend fun adminRevokeAccess(
@@ -1459,5 +1671,9 @@ class StudioRepository(
 
     companion object {
         const val OWNER_ADMIN_EMAIL = "Simmyt3r@gmail.com"
+        private val userEnsureMutexes = ConcurrentHashMap<String, Mutex>()
+
+        private fun ensureUserMutex(uid: String): Mutex =
+            userEnsureMutexes.getOrPut(uid) { Mutex() }
     }
 }

@@ -94,6 +94,7 @@ private enum class AdminSection(val label: String) {
 
 private enum class UserFilterOption(val label: String) {
     ALL("All"),
+    DUPLICATES("Duplicates"),
     LIFETIME("Lifetime"),
     FREE("Free"),
     PADI("Padi"),
@@ -121,6 +122,7 @@ fun AdminDashboardScreen(
     onToggleUserAutoRenewal: (UserAccount, Boolean) -> Unit,
     onSetUserSuspended: (UserAccount, Boolean) -> Unit,
     onSetUserLifetimeAccess: (UserAccount, Boolean) -> Unit,
+    onMergeDuplicateAccounts: (UserAccount, List<UserAccount>) -> Unit,
     onGrantAdminAccess: (String, String, String) -> Unit,
     onRevokeAdminAccess: (AdminMember) -> Unit,
     onSaveGlobalConfig: (String, Boolean, Boolean) -> Unit
@@ -130,15 +132,32 @@ fun AdminDashboardScreen(
     var userFilter by rememberSaveable { mutableStateOf(UserFilterOption.ALL) }
 
     if (selectedUserDetail != null) {
+        val allUsers = (usersState as? UiState.Success)?.data.orEmpty()
+        val selectedEmail = selectedUserDetail.user.email.trim()
+        val duplicatePeers = remember(selectedUserDetail.user.userId, selectedEmail, allUsers) {
+            if (selectedEmail.isBlank()) {
+                emptyList()
+            } else {
+                allUsers.filter {
+                    it.userId != selectedUserDetail.user.userId &&
+                        it.email.trim().equals(selectedEmail, ignoreCase = true)
+                }
+            }
+        }
         AdminUserDetailDialog(
             detail = selectedUserDetail,
+            currentAdminUid = currentAdminUid,
+            duplicatePeers = duplicatePeers,
             isMutating = isMutating,
             onDismiss = onCloseUserDetail,
             onApplyPlan = onApplyUserPlan,
             onResetQuota = onResetUserQuota,
             onToggleAutoRenewal = onToggleUserAutoRenewal,
             onSetSuspended = onSetUserSuspended,
-            onSetLifetimeAccess = onSetUserLifetimeAccess
+            onSetLifetimeAccess = onSetUserLifetimeAccess,
+            onMergeDuplicates = { duplicates ->
+                onMergeDuplicateAccounts(selectedUserDetail.user, duplicates)
+            }
         )
     }
 
@@ -278,6 +297,18 @@ fun AdminDashboardScreen(
 
             when (activeSection) {
                 AdminSection.OVERVIEW -> {
+                    if (metrics.duplicateAccountCount > 0) {
+                        item(key = "duplicate_alert_overview") {
+                            DuplicateAccountsWarningBanner(
+                                duplicateCount = metrics.duplicateAccountCount,
+                                affectedEmails = metrics.duplicateEmails.size,
+                                onReviewDuplicates = {
+                                    userFilter = UserFilterOption.DUPLICATES
+                                    activeSection = AdminSection.USERS
+                                }
+                            )
+                        }
+                    }
                     item(key = "kpi_grid") {
                         AdminKpiGrid(metrics = metrics)
                     }
@@ -384,8 +415,11 @@ fun AdminDashboardScreen(
                         is UiState.Success -> {
                             val query = searchQuery.trim().lowercase()
                             val filtered = usersState.data.filter { user ->
+                                val normEmail = user.email.trim().lowercase()
+                                val isDup = normEmail in metrics.duplicateEmails || user.email.isBlank()
                                 val matchesFilter = when (userFilter) {
                                     UserFilterOption.ALL -> true
+                                    UserFilterOption.DUPLICATES -> isDup
                                     UserFilterOption.LIFETIME -> user.hasLifetimeAccess
                                     UserFilterOption.FREE -> user.subscriptionTier == SubscriptionTier.FREE
                                     UserFilterOption.PADI -> user.subscriptionTier == SubscriptionTier.PADI
@@ -399,13 +433,23 @@ fun AdminDashboardScreen(
                                     user.userId.lowercase().contains(query) ||
                                     user.referralCode.lowercase().contains(query)
                                 matchesFilter && matchesSearch
+                            }.let { list ->
+                                if (userFilter == UserFilterOption.DUPLICATES) {
+                                    list.sortedBy { it.email.trim().lowercase() }
+                                } else {
+                                    list
+                                }
                             }
 
                             if (filtered.isEmpty()) {
                                 item(key = "users_empty") {
                                     StudioPanelCard {
                                         Text(
-                                            text = "No accounts match the current filter.",
+                                            text = if (userFilter == UserFilterOption.DUPLICATES) {
+                                                "No duplicate accounts found."
+                                            } else {
+                                                "No accounts match the current filter."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = StudioColors.TextMuted
                                         )
@@ -413,8 +457,10 @@ fun AdminDashboardScreen(
                                 }
                             } else {
                                 items(filtered, key = { it.userId }) { user ->
+                                    val isDup = user.email.trim().lowercase() in metrics.duplicateEmails
                                     UserDirectoryCard(
                                         user = user,
+                                        isDuplicate = isDup,
                                         onClick = { onOpenUserDetail(user) }
                                     )
                                 }
@@ -497,7 +543,14 @@ fun AdminDashboardScreen(
                             }
                         }
                         is UiState.Success -> {
-                            items(adminMembersState.data, key = { it.userId }) { member ->
+                            val deduplicatedMembers = adminMembersState.data
+                                .filterNot {
+                                    it.email.trim().equals(StudioRepository.OWNER_ADMIN_EMAIL, ignoreCase = true)
+                                }
+                                .distinctBy { member ->
+                                    member.email.trim().lowercase().ifBlank { member.userId }
+                                }
+                            items(deduplicatedMembers, key = { it.userId }) { member ->
                                 AdminMemberCard(
                                     member = member,
                                     canRevoke = member.userId != currentAdminUid && !isMutating,
@@ -575,7 +628,11 @@ private fun AdminKpiGrid(metrics: AdminDashboardMetrics) {
                 icon = Icons.Rounded.Group,
                 label = "Total Accounts",
                 value = formatter.format(metrics.totalUsers),
-                caption = "${metrics.freeUsers} Free · ${metrics.lifetimeUsers} Lifetime",
+                caption = if (metrics.duplicateAccountCount > 0) {
+                    "${metrics.uniqueUsersCount} unique · ${metrics.duplicateAccountCount} dup(s)"
+                } else {
+                    "${metrics.freeUsers} Free · ${metrics.lifetimeUsers} Lifetime"
+                },
                 modifier = Modifier.weight(1f)
             )
             KpiStatCard(
@@ -921,8 +978,62 @@ private fun GlobalStudioConfigCard(
 }
 
 @Composable
+private fun DuplicateAccountsWarningBanner(
+    duplicateCount: Int,
+    affectedEmails: Int,
+    onReviewDuplicates: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = StudioColors.SkippedBg.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_duplicate_warning_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$duplicateCount duplicate account(s) across $affectedEmails email(s)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = StudioColors.SkippedBg
+                )
+                Text(
+                    text = "Tap Review to open a duplicate record and merge plans, referrals, and quotas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StudioColors.TextSoft
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            OutlinedButton(
+                onClick = onReviewDuplicates,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.6f)),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("admin_review_duplicates_button")
+            ) {
+                Text(
+                    text = "Review",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioColors.SkippedBg
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun UserDirectoryCard(
     user: UserAccount,
+    isDuplicate: Boolean,
     onClick: () -> Unit
 ) {
     val used = user.effectiveWeeklyUsed()
@@ -933,7 +1044,7 @@ private fun UserDirectoryCard(
         color = StudioColors.Panel,
         border = BorderStroke(
             1.dp,
-            if (user.isSuspended) StudioColors.SkippedBg.copy(alpha = 0.45f) else StudioColors.BorderLine
+            if (user.isSuspended || isDuplicate) StudioColors.SkippedBg.copy(alpha = 0.45f) else StudioColors.BorderLine
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -984,6 +1095,9 @@ private fun UserDirectoryCard(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isDuplicate) {
+                            StatusChip(text = "DUPLICATE", warning = true)
+                        }
                         if (user.hasLifetimeAccess) {
                             StatusChip(text = "LIFETIME", accent = true)
                         } else {
@@ -1055,11 +1169,18 @@ private fun GrantAdminCard(
     var nameInput by remember { mutableStateOf("") }
 
     val adminUids = remember(existingAdmins) { existingAdmins.map { it.userId }.toSet() }
-    val candidates = remember(directoryUsers, adminUids) {
-        directoryUsers.filter {
-            it.userId !in adminUids &&
-                !it.email.equals(StudioRepository.OWNER_ADMIN_EMAIL, ignoreCase = true)
-        }
+    val adminEmails = remember(existingAdmins) {
+        existingAdmins.map { it.email.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+    }
+    val candidates = remember(directoryUsers, adminUids, adminEmails) {
+        directoryUsers
+            .filter { user ->
+                val normEmail = user.email.trim().lowercase()
+                user.userId !in adminUids &&
+                    normEmail !in adminEmails &&
+                    !user.email.equals(StudioRepository.OWNER_ADMIN_EMAIL, ignoreCase = true)
+            }
+            .distinctBy { it.email.trim().lowercase().ifBlank { it.userId } }
     }
 
     StudioPanelCard {

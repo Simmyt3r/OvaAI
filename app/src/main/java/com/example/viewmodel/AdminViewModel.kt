@@ -288,6 +288,24 @@ class AdminViewModel(
         }
     }
 
+    fun mergeDuplicateAccounts(primaryUser: UserAccount, duplicateUsers: List<UserAccount>) {
+        runMutation {
+            repository.adminMergeDuplicateAccounts(
+                adminUid = adminUid,
+                adminEmail = adminEmail,
+                primaryUser = primaryUser,
+                duplicateUsers = duplicateUsers
+            )
+                .onSuccess { mergedCount ->
+                    _statusFeedback.value = "Merged $mergedCount duplicate account(s) into ${primaryUser.displayName}."
+                    closeUserDetail()
+                }
+                .onFailure { err ->
+                    _statusFeedback.value = err.localizedMessage ?: "Could not merge duplicate accounts."
+                }
+        }
+    }
+
     fun clearFeedback() {
         _statusFeedback.value = null
     }

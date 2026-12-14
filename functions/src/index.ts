@@ -35,19 +35,13 @@ class HttpError extends Error {
   }
 }
 
-function isPaidTier(value: unknown): value is PaidTier {
-  return value === "padi" || value === "family" || value === "royal";
-}
-
-function isBillingCycle(value: unknown): value is BillingCycle {
-  return value === "monthly" || value === "yearly";
-}
-
 function isSafeUid(value: unknown): value is string {
   return typeof value === "string" && SAFE_UID_REGEX.test(value);
 }
 
-async function requireFirebaseUser(authHeader: string | undefined): Promise<{ uid: string; email?: string }> {
+async function requireFirebaseUser(
+  authHeader: string | undefined
+): Promise<{ uid: string; email?: string; displayName?: string }> {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     throw new HttpError(401, "Missing Firebase Bearer token.");
   }
@@ -60,7 +54,12 @@ async function requireFirebaseUser(authHeader: string | undefined): Promise<{ ui
     if (!isSafeUid(decoded.uid)) {
       throw new HttpError(401, "Invalid user identity.");
     }
-    return { uid: decoded.uid, email: decoded.email };
+    const rawName = (decoded as { name?: unknown }).name;
+    return {
+      uid: decoded.uid,
+      email: typeof decoded.email === "string" ? decoded.email : undefined,
+      displayName: typeof rawName === "string" ? rawName : undefined,
+    };
   } catch (err) {
     if (err instanceof HttpError) throw err;
     throw new HttpError(401, "Invalid or expired Firebase ID token.");
@@ -93,8 +92,24 @@ function buildSafePlayReference(orderId: unknown, purchaseToken: string): string
   return `GP_${digest}`;
 }
 
+function sha256Hex(value: string): string {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function generateReferralCode(uid: string, salt = 0): string {
+  const input = salt === 0 ? uid : `${uid}:${salt}`;
+  return `OVA${sha256Hex(input).toUpperCase().slice(0, 9)}`;
+}
+
+function isTimingSafeEqualHex(a: string, b: string): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+}
+
 async function activatePlaySubscription(params: {
   uid: string;
+  email?: string;
+  displayName?: string;
   tier: PaidTier;
   cycle: BillingCycle;
   reference: string;
@@ -109,6 +124,8 @@ async function activatePlaySubscription(params: {
 }): Promise<void> {
   const {
     uid,
+    email,
+    displayName,
     tier,
     cycle,
     reference,
@@ -126,79 +143,201 @@ async function activatePlaySubscription(params: {
     throw new HttpError(400, "Invalid account or receipt reference.");
   }
 
+  const tokenHash = sha256Hex(purchaseToken);
+  const tokenLockRef = db.collection("play_purchase_tokens").doc(tokenHash);
   const userRef = db.collection("users").doc(uid);
   const paymentRef = userRef.collection("payments").doc(reference);
   const referralRef = db.collection("referrals").doc(uid);
+  const globalConfigRef = db.collection("app_config").doc("global");
+  const safeEmail = (email ?? "").trim().slice(0, 200);
+  const safeDisplayName = (displayName?.trim() || "OvaAI Creator").slice(0, 100);
 
-  const [existingReceipt, userSnap, referralSnap] = await Promise.all([
-    paymentRef.get(),
-    userRef.get(),
-    referralRef.get(),
-  ]);
+  await db.runTransaction(async (tx) => {
+    const [tokenLockSnap, existingReceipt, userSnap, referralSnap, configSnap] = await Promise.all([
+      tx.get(tokenLockRef),
+      tx.get(paymentRef),
+      tx.get(userRef),
+      tx.get(referralRef),
+      tx.get(globalConfigRef),
+    ]);
 
-  const batch = db.batch();
-  const userUpdates: Record<string, unknown> = {
-    tier,
-    billingCycle: cycle,
-    lastPaymentReference: reference,
-    subscriptionStatus: isAutoRenewing ? "active" : "cancelled",
-    autoRenewEnabled: isAutoRenewing,
-    subscriptionExpiresAt: computeExpiryTimestamp(cycle, expiryMillis),
-    updatedAt: FieldValue.serverTimestamp(),
-  };
+    if (configSnap.exists && configSnap.data()?.subscriptionsEnabled === false) {
+      throw new HttpError(403, "Paid subscriptions are currently disabled.");
+    }
 
-  if (referralSnap.exists) {
-    const referralData = referralSnap.data();
-    const referrerUid = referralData?.referrerUid;
-    const alreadyQualified = userSnap.data()?.referralQualified === true;
-    if (
-      referralData?.status === "pending" &&
-      isSafeUid(referrerUid) &&
-      referrerUid !== uid &&
-      !alreadyQualified
-    ) {
+    if (userSnap.exists && userSnap.data()?.accountStatus === "suspended") {
+      throw new HttpError(403, "Your account is suspended. Contact an administrator.");
+    }
+
+    if (tokenLockSnap.exists && tokenLockSnap.data()?.uid !== uid) {
+      throw new HttpError(403, "This Google Play purchase is already linked to another account.");
+    }
+
+    let referrerRefToIncrement: FirebaseFirestore.DocumentReference | null = null;
+    if (referralSnap.exists) {
+      const referralData = referralSnap.data();
+      const referrerUid = referralData?.referrerUid;
+      const alreadyQualified = userSnap.data()?.referralQualified === true;
+      if (
+        referralData?.status === "pending" &&
+        isSafeUid(referrerUid) &&
+        referrerUid !== uid &&
+        !alreadyQualified
+      ) {
+        const candidateReferrerRef = db.collection("users").doc(referrerUid);
+        const candidateReferrerSnap = await tx.get(candidateReferrerRef);
+        if (candidateReferrerSnap.exists) {
+          referrerRefToIncrement = candidateReferrerRef;
+        }
+      }
+    }
+
+    const existingUser = userSnap.exists ? (userSnap.data() ?? {}) : {};
+    const needsReferralCode =
+      !userSnap.exists ||
+      typeof existingUser.referralCode !== "string" ||
+      existingUser.referralCode.trim().length < 6;
+
+    let assignedReferralCode: string | null = null;
+    let referralCodeRefToCreate: FirebaseFirestore.DocumentReference | null = null;
+    if (needsReferralCode) {
+      for (let salt = 0; salt < 5; salt++) {
+        const candidate = generateReferralCode(uid, salt);
+        const codeRef = db.collection("referral_codes").doc(candidate);
+        const codeSnap = await tx.get(codeRef);
+        if (!codeSnap.exists || codeSnap.data()?.userId === uid) {
+          assignedReferralCode = candidate;
+          if (!codeSnap.exists) {
+            referralCodeRefToCreate = codeRef;
+          }
+          break;
+        }
+      }
+    }
+
+    const userUpdates: Record<string, unknown> = {
+      tier,
+      billingCycle: cycle,
+      lastPaymentReference: reference,
+      subscriptionStatus: isAutoRenewing ? "active" : "cancelled",
+      autoRenewEnabled: isAutoRenewing,
+      subscriptionExpiresAt: computeExpiryTimestamp(cycle, expiryMillis),
+      updatedAt: FieldValue.serverTimestamp(),
+    };
+
+    if (!userSnap.exists) {
+      userUpdates.userId = uid;
+      userUpdates.email = safeEmail;
+      userUpdates.displayName = safeDisplayName;
+      userUpdates.accountStatus = "active";
+      userUpdates.weeklyUsedCount = 0;
+      userUpdates.weekStartedAt = FieldValue.serverTimestamp();
+      userUpdates.referralCode = assignedReferralCode ?? generateReferralCode(uid);
+      userUpdates.referralCount = 0;
+      userUpdates.referralQualified = false;
+      userUpdates.lifetimeAccess = false;
+      userUpdates.createdAt = FieldValue.serverTimestamp();
+    } else {
+      if (typeof existingUser.userId !== "string" || existingUser.userId.length === 0) {
+        userUpdates.userId = uid;
+      }
+      if ((typeof existingUser.email !== "string" || existingUser.email.length === 0) && safeEmail.length > 0) {
+        userUpdates.email = safeEmail;
+      }
+      if (typeof existingUser.displayName !== "string" || existingUser.displayName.trim().length === 0) {
+        userUpdates.displayName = safeDisplayName;
+      }
+      if (typeof existingUser.accountStatus !== "string") {
+        userUpdates.accountStatus = "active";
+      }
+      if (typeof existingUser.weeklyUsedCount !== "number") {
+        userUpdates.weeklyUsedCount = 0;
+      }
+      if (!existingUser.weekStartedAt) {
+        userUpdates.weekStartedAt = FieldValue.serverTimestamp();
+      }
+      if (!existingUser.createdAt) {
+        userUpdates.createdAt = FieldValue.serverTimestamp();
+      }
+      if (assignedReferralCode) {
+        userUpdates.referralCode = assignedReferralCode;
+      }
+      if (typeof existingUser.referralCount !== "number") {
+        userUpdates.referralCount = 0;
+      }
+      if (typeof existingUser.referralQualified !== "boolean") {
+        userUpdates.referralQualified = false;
+      }
+      if (typeof existingUser.lifetimeAccess !== "boolean") {
+        userUpdates.lifetimeAccess = false;
+      }
+    }
+
+    if (referrerRefToIncrement !== null) {
       userUpdates.referralQualified = true;
-      batch.update(referralRef, {
+      tx.update(referralRef, {
         status: "subscribed",
         subscribedTier: tier,
         qualifiedAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       });
-      batch.set(
-        db.collection("users").doc(referrerUid),
-        {
-          referralCount: FieldValue.increment(1),
-          updatedAt: FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+      tx.update(referrerRefToIncrement, {
+        referralCount: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     }
-  }
 
-  batch.set(userRef, userUpdates, { merge: true });
+    tx.set(
+      tokenLockRef,
+      {
+        uid,
+        productId: productId.slice(0, 80),
+        tier,
+        reference,
+        createdAt: tokenLockSnap.exists
+          ? tokenLockSnap.data()?.createdAt ?? FieldValue.serverTimestamp()
+          : FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
 
-  if (!existingReceipt.exists) {
-    const safeCurrency = /^[A-Z]{3}$/.test(currency) ? currency : "NGN";
-    batch.set(paymentRef, {
-      userId: uid,
-      reference,
-      tier,
-      billingCycle: cycle,
-      amountKobo: PLAN_PRICES_KOBO[tier][cycle],
-      amountMicros: Math.max(0, Math.floor(amountMicros)),
-      formattedAmount: formattedAmount.slice(0, 48),
-      currency: safeCurrency,
-      channel: "google_play",
-      productId: productId.slice(0, 80),
-      orderId: orderId.slice(0, 100),
-      purchaseToken: purchaseToken.slice(0, 500),
-      status: "success",
-      createdAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-  }
+    tx.set(userRef, userUpdates, { merge: true });
 
-  await batch.commit();
+    if (referralCodeRefToCreate && assignedReferralCode) {
+      tx.set(referralCodeRefToCreate, {
+        code: assignedReferralCode,
+        userId: uid,
+        displayName:
+          typeof existingUser.displayName === "string" && existingUser.displayName.trim().length > 0
+            ? existingUser.displayName.trim().slice(0, 100)
+            : safeDisplayName,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    if (!existingReceipt.exists) {
+      const safeCurrency = /^[A-Z]{3}$/.test(currency) ? currency : "NGN";
+      tx.set(paymentRef, {
+        userId: uid,
+        reference,
+        tier,
+        billingCycle: cycle,
+        amountKobo: PLAN_PRICES_KOBO[tier][cycle],
+        amountMicros: Math.max(0, Math.floor(amountMicros)),
+        formattedAmount: formattedAmount.slice(0, 48),
+        currency: safeCurrency,
+        channel: "google_play",
+        productId: productId.slice(0, 80),
+        orderId: orderId.slice(0, 100),
+        purchaseToken: purchaseToken.slice(0, 500),
+        status: "success",
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+  });
 }
 
 export const verifyGooglePlayPurchase = onRequest(async (req, res) => {
@@ -217,96 +356,121 @@ export const verifyGooglePlayPurchase = onRequest(async (req, res) => {
       purchaseToken,
       orderId,
       reference,
-      tier,
       billingCycle,
       amountMicros,
       currency,
       formattedAmount,
-      isAutoRenewing,
     } = req.body ?? {};
 
     if (
       typeof productId !== "string" ||
+      !Object.prototype.hasOwnProperty.call(PRODUCT_TO_TIER, productId) ||
       typeof purchaseToken !== "string" ||
-      purchaseToken.trim().length < 10
+      purchaseToken.trim().length < 10 ||
+      purchaseToken.trim().length > 500
     ) {
-      res.status(400).json({ error: "Invalid Google Play purchase token or productId." });
+      res.status(400).json({ error: "Invalid Google Play purchase token or unrecognized productId." });
       return;
     }
 
-    const mappedTier = PRODUCT_TO_TIER[productId] ?? (isPaidTier(tier) ? tier : null);
-    if (!mappedTier) {
-      res.status(400).json({ error: `Unrecognized subscription product: ${productId}` });
+    const trimmedToken = purchaseToken.trim();
+    const publisherAccessToken = process.env.ANDROID_PUBLISHER_ACCESS_TOKEN?.trim();
+    if (!publisherAccessToken) {
+      res.status(503).json({
+        error: "Google Play verification service is not configured on the server.",
+      });
       return;
     }
 
+    const apiUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${ANDROID_PACKAGE_NAME}/purchases/subscriptionsv2/tokens/${encodeURIComponent(
+      trimmedToken
+    )}`;
+    const playRes = await fetch(apiUrl, {
+      headers: { Authorization: `Bearer ${publisherAccessToken}` },
+    });
+
+    if (!playRes.ok) {
+      res.status(400).json({
+        error: `Google Play Developer API verification failed (${playRes.status}).`,
+      });
+      return;
+    }
+
+    const playData = (await playRes.json()) as {
+      subscriptionState?: string;
+      latestOrderId?: string;
+      externalAccountIdentifiers?: {
+        obfuscatedExternalAccountId?: string;
+      };
+      lineItems?: Array<{
+        productId?: string;
+        expiryTime?: string;
+        autoRenewingPlan?: { autoRenewEnabled?: boolean };
+      }>;
+    };
+
+    const state = playData.subscriptionState ?? "";
+    const isEntitled =
+      state === "SUBSCRIPTION_STATE_ACTIVE" ||
+      state === "SUBSCRIPTION_STATE_IN_GRACE_PERIOD";
+    if (!isEntitled) {
+      res.status(400).json({ error: `Subscription is not active (${state || "unknown"}).` });
+      return;
+    }
+
+    const obfuscatedFromPlay = playData.externalAccountIdentifiers?.obfuscatedExternalAccountId;
+    if (typeof obfuscatedFromPlay === "string" && obfuscatedFromPlay.length > 0) {
+      const expectedAccountHash = sha256Hex(caller.uid).slice(0, 64);
+      if (!isTimingSafeEqualHex(obfuscatedFromPlay, expectedAccountHash)) {
+        res.status(403).json({ error: "Google Play purchase belongs to a different account." });
+        return;
+      }
+    }
+
+    const matchedItem = playData.lineItems?.find((item) => item.productId === productId);
+    if (!matchedItem?.productId || !Object.prototype.hasOwnProperty.call(PRODUCT_TO_TIER, matchedItem.productId)) {
+      res.status(403).json({ error: "Purchased Google Play subscription does not match the requested tier." });
+      return;
+    }
+
+    const verifiedTier = PRODUCT_TO_TIER[matchedItem.productId];
     const mappedCycle: BillingCycle =
       basePlanId === "yearly" || billingCycle === "yearly" ? "yearly" : "monthly";
+
+    const verifiedOrderId =
+      typeof playData.latestOrderId === "string" && playData.latestOrderId.trim().length > 0
+        ? playData.latestOrderId.trim()
+        : typeof orderId === "string"
+        ? orderId.trim()
+        : "";
 
     const safeRef =
       typeof reference === "string" && SAFE_REF_REGEX.test(reference)
         ? reference
-        : buildSafePlayReference(orderId, purchaseToken);
+        : buildSafePlayReference(verifiedOrderId, trimmedToken);
 
-    let verifiedAutoRenew = typeof isAutoRenewing === "boolean" ? isAutoRenewing : true;
     let verifiedExpiryMillis: number | undefined;
-
-    // Optional Google Play Developer API server verification when ANDROID_PUBLISHER_BEARER or OAuth access is configured
-    const publisherAccessToken = process.env.ANDROID_PUBLISHER_ACCESS_TOKEN?.trim();
-    if (publisherAccessToken) {
-      const apiUrl = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${ANDROID_PACKAGE_NAME}/purchases/subscriptionsv2/tokens/${encodeURIComponent(
-        purchaseToken.trim()
-      )}`;
-      const playRes = await fetch(apiUrl, {
-        headers: { Authorization: `Bearer ${publisherAccessToken}` },
-      });
-
-      if (!playRes.ok) {
-        const errBody = await playRes.text();
-        res.status(400).json({
-          error: `Google Play Developer API verification failed (${playRes.status}): ${errBody.slice(0, 160)}`,
-        });
-        return;
-      }
-
-      const playData = (await playRes.json()) as {
-        subscriptionState?: string;
-        lineItems?: Array<{
-          productId?: string;
-          expiryTime?: string;
-          autoRenewingPlan?: { autoRenewEnabled?: boolean };
-        }>;
-      };
-
-      const state = playData.subscriptionState ?? "";
-      const isEntitled =
-        state === "SUBSCRIPTION_STATE_ACTIVE" ||
-        state === "SUBSCRIPTION_STATE_IN_GRACE_PERIOD";
-      if (!isEntitled) {
-        res.status(400).json({ error: `Subscription is not active (${state || "unknown"}).` });
-        return;
-      }
-
-      const firstItem = playData.lineItems?.[0];
-      if (firstItem?.expiryTime) {
-        const parsedMs = Date.parse(firstItem.expiryTime);
-        if (Number.isFinite(parsedMs)) {
-          verifiedExpiryMillis = parsedMs;
-        }
-      }
-      if (typeof firstItem?.autoRenewingPlan?.autoRenewEnabled === "boolean") {
-        verifiedAutoRenew = firstItem.autoRenewingPlan.autoRenewEnabled;
+    if (matchedItem.expiryTime) {
+      const parsedMs = Date.parse(matchedItem.expiryTime);
+      if (Number.isFinite(parsedMs)) {
+        verifiedExpiryMillis = parsedMs;
       }
     }
+    const verifiedAutoRenew =
+      typeof matchedItem.autoRenewingPlan?.autoRenewEnabled === "boolean"
+        ? matchedItem.autoRenewingPlan.autoRenewEnabled
+        : false;
 
     await activatePlaySubscription({
       uid: caller.uid,
-      tier: mappedTier,
+      email: caller.email,
+      displayName: caller.displayName,
+      tier: verifiedTier,
       cycle: mappedCycle,
       reference: safeRef,
-      productId,
-      orderId: typeof orderId === "string" ? orderId : "",
-      purchaseToken: purchaseToken.trim(),
+      productId: matchedItem.productId,
+      orderId: verifiedOrderId,
+      purchaseToken: trimmedToken,
       amountMicros: typeof amountMicros === "number" ? amountMicros : 0,
       currency: typeof currency === "string" ? currency.toUpperCase() : "NGN",
       formattedAmount: typeof formattedAmount === "string" ? formattedAmount : "",
@@ -317,7 +481,7 @@ export const verifyGooglePlayPurchase = onRequest(async (req, res) => {
     res.json({
       ok: true,
       reference: safeRef,
-      tier: mappedTier,
+      tier: verifiedTier,
       billingCycle: mappedCycle,
       status: "success",
     });
@@ -338,18 +502,33 @@ export const updateSubscriptionRenewal = onRequest(async (req, res) => {
 
   try {
     const caller = await requireFirebaseUser(req.headers.authorization);
-    await assertActiveAccount(caller.uid);
-
     const { autoRenewEnabled } = req.body ?? {};
     if (typeof autoRenewEnabled !== "boolean") {
       res.status(400).json({ error: "autoRenewEnabled boolean is required." });
       return;
     }
 
-    await db.collection("users").doc(caller.uid).update({
-      autoRenewEnabled,
-      subscriptionStatus: autoRenewEnabled ? "active" : "cancelled",
-      updatedAt: FieldValue.serverTimestamp(),
+    const userRef = db.collection("users").doc(caller.uid);
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists) {
+        throw new HttpError(404, "User account record not found.");
+      }
+      const data = snap.data() ?? {};
+      if (data.accountStatus === "suspended") {
+        throw new HttpError(403, "Your account is suspended. Contact an administrator.");
+      }
+      if (data.tier !== "padi" && data.tier !== "family" && data.tier !== "royal") {
+        throw new HttpError(400, "Free accounts do not have a paid subscription renewal setting.");
+      }
+      if (data.subscriptionStatus === "past_due") {
+        throw new HttpError(403, "Past-due subscriptions must be renewed in Google Play.");
+      }
+      tx.update(userRef, {
+        autoRenewEnabled,
+        subscriptionStatus: autoRenewEnabled ? "active" : "cancelled",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     });
 
     res.json({ ok: true, autoRenewEnabled });

@@ -169,13 +169,13 @@ test("Owner user account: create, Paystack-verified upgrade, renewal toggle, fre
     })
   );
 
-  // Valid Paystack-backed tier & lifecycle update
+  // Paid upgrade without atomic payment receipt MUST fail
   const nextYear = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000);
-  await assertSucceeds(
+  await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).update({
       tier: "padi",
       billingCycle: "yearly",
-      lastPaymentReference: "BFS_1700000001_abcd",
+      lastPaymentReference: "GP_unbacked_123456",
       subscriptionStatus: "active",
       autoRenewEnabled: true,
       subscriptionExpiresAt: nextYear,
@@ -183,11 +183,57 @@ test("Owner user account: create, Paystack-verified upgrade, renewal toggle, fre
     })
   );
 
+  // Free user cannot flip subscriptionStatus via autoRenewEnabled toggle
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoRenewEnabled: false,
+      subscriptionStatus: "cancelled",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Valid Google Play receipt-backed tier & lifecycle update in atomic batch
+  const upgradeBatch = aliceDb.batch();
+  upgradeBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    tier: "padi",
+    billingCycle: "yearly",
+    lastPaymentReference: "GP_GPA_0001_year",
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    subscriptionExpiresAt: nextYear,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  upgradeBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payments").doc("GP_GPA_0001_year"),
+    validPaymentPayload(ALICE_UID, "GP_GPA_0001_year", {
+      tier: "padi",
+      billingCycle: "yearly",
+      amountKobo: 167400,
+      currency: "NGN",
+      channel: "google_play",
+      productId: "ovaai_padi",
+      purchaseToken: "tok_padi_yearly_valid_12345",
+    })
+  );
+  await assertSucceeds(upgradeBatch.commit());
+
   // Toggle auto-renewal
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).update({
       autoRenewEnabled: false,
       subscriptionStatus: "cancelled",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Past-due subscriber cannot self-reactivate via autoRenewEnabled toggle
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({ subscriptionStatus: "past_due" });
+  });
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      autoRenewEnabled: true,
+      subscriptionStatus: "active",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
@@ -203,6 +249,9 @@ test("Owner user account: create, Paystack-verified upgrade, renewal toggle, fre
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+
+  // Owner cannot delete their own user record to bypass weekly quota limits
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
 
   // Valid weekly quota increment within active week (weekStartedAt preserved)
   await assertSucceeds(
@@ -415,12 +464,26 @@ test("Payments subcollection: Google Play and verified receipts and immutability
     )
   );
   await assertFails(
+    alicePayments.doc("GP_bad_product").set(
+      validPaymentPayload(ALICE_UID, "GP_bad_product", {
+        tier: "royal",
+        billingCycle: "monthly",
+        currency: "USD",
+        channel: "google_play",
+        productId: "ovaai_padi",
+        purchaseToken: "tok_google_play_test_12345",
+      })
+    )
+  );
+  await assertFails(
     alicePayments.doc("GP_bad_currency").set(
       validPaymentPayload(ALICE_UID, "GP_bad_currency", {
         tier: "royal",
         billingCycle: "monthly",
         currency: "usd",
         channel: "google_play",
+        productId: "ovaai_royal",
+        purchaseToken: "tok_google_play_test_12345",
       })
     )
   );
@@ -578,6 +641,16 @@ test("Referral system & Lifetime Access: atomic claim, self-referral/duplicate d
   await assertSucceeds(
     aliceDb.collection("referral_codes").doc(aliceCode).set({
       code: aliceCode,
+      userId: ALICE_UID,
+      displayName: alicePayload.displayName,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  // User cannot spam arbitrary referral_codes unrelated to their own user record
+  await assertFails(
+    aliceDb.collection("referral_codes").doc("SPAMCODE99").set({
+      code: "SPAMCODE99",
       userId: ALICE_UID,
       displayName: alicePayload.displayName,
       createdAt: past,
@@ -864,4 +937,117 @@ test("Referral system & Lifetime Access: atomic claim, self-referral/duplicate d
       updatedAt: new Date(Date.now() - 500),
     })
   );
+
+  // When subscriptionsEnabled is false in app_config/global, client-side paid upgrades MUST fail
+  await assertSucceeds(
+    ownerAdminDb.collection("app_config").doc("global").set({
+      announcementText: "",
+      maintenanceMode: false,
+      subscriptionsEnabled: false,
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  const blockedFreeLaunchBatch = aliceDb.batch();
+  blockedFreeLaunchBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    tier: "royal",
+    billingCycle: "monthly",
+    lastPaymentReference: "GP_FREE_LAUNCH_BLOCKED",
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    subscriptionExpiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+    updatedAt: new Date(Date.now() - 500),
+  });
+  blockedFreeLaunchBatch.set(
+    aliceDb.collection("users").doc(ALICE_UID).collection("payments").doc("GP_FREE_LAUNCH_BLOCKED"),
+    validPaymentPayload(ALICE_UID, "GP_FREE_LAUNCH_BLOCKED", {
+      tier: "royal",
+      billingCycle: "monthly",
+      amountKobo: 100000,
+      currency: "USD",
+      channel: "google_play",
+      productId: "ovaai_royal",
+      purchaseToken: "tok_free_launch_blocked_123",
+    })
+  );
+  await assertFails(blockedFreeLaunchBatch.commit());
+
+  // Server-only play_purchase_tokens collection is completely inaccessible to clients
+  await assertFails(aliceDb.collection("play_purchase_tokens").doc("abc123").get());
+  await assertFails(aliceDb.collection("play_purchase_tokens").doc("abc123").set({ uid: ALICE_UID }));
+});
+
+test("Duplicate account merge: admin can consolidate and delete duplicate users while blocking owner/self delete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const spoofAdminDb = testEnv.authenticatedContext("spoof_2", { email: ADMIN_EMAIL, email_verified: false }).firestore();
+  const ownerAdminDb = testEnv.authenticatedContext(ADMIN_UID, { email: ADMIN_EMAIL, email_verified: true }).firestore();
+  const aliceDupUid = "alice_dup_999";
+  const past = new Date(Date.now() - 5000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const fsDb = ctx.firestore();
+    await fsDb.collection("users").doc(ALICE_UID).set(
+      validUserPayload(ALICE_UID, {
+        email: "alice@example.com",
+        displayName: "Alice Studio",
+        tier: "free",
+        referralCount: 2,
+        weeklyUsedCount: 1,
+      })
+    );
+    await fsDb.collection("users").doc(aliceDupUid).set(
+      validUserPayload(aliceDupUid, {
+        email: "Alice@Example.com",
+        displayName: "Alice Studio",
+        tier: "royal",
+        billingCycle: "yearly",
+        referralCount: 5,
+        weeklyUsedCount: 3,
+      })
+    );
+    await fsDb.collection("users").doc(ADMIN_UID).set(
+      validUserPayload(ADMIN_UID, {
+        email: ADMIN_EMAIL,
+        displayName: "Owner Admin",
+      })
+    );
+  });
+
+  // Owner and unrelated users cannot delete the duplicate record
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  await assertFails(aliceDb.collection("users").doc(aliceDupUid).delete());
+  await assertFails(bobDb.collection("users").doc(aliceDupUid).delete());
+  await assertFails(spoofAdminDb.collection("users").doc(aliceDupUid).delete());
+
+  // Verified admin cannot delete their own active admin user document
+  await assertFails(ownerAdminDb.collection("users").doc(ADMIN_UID).delete());
+
+  // Verified admin can atomically merge duplicate into primary, delete duplicate, and log account_merged
+  const mergeBatch = ownerAdminDb.batch();
+  mergeBatch.update(ownerAdminDb.collection("users").doc(ALICE_UID), {
+    tier: "royal",
+    billingCycle: "yearly",
+    subscriptionStatus: "active",
+    autoRenewEnabled: true,
+    weeklyUsedCount: 4,
+    weekStartedAt: past,
+    referralCount: 7,
+    referralQualified: true,
+    lifetimeAccess: false,
+    lifetimeSource: null,
+    updatedAt: new Date(Date.now() - 1000),
+  });
+  mergeBatch.delete(ownerAdminDb.collection("users").doc(aliceDupUid));
+  mergeBatch.set(ownerAdminDb.collection("admin_audit_logs").doc("log_merge_1"), {
+    adminUid: ADMIN_UID,
+    adminEmail: ADMIN_EMAIL,
+    action: "account_merged",
+    targetUserId: ALICE_UID,
+    targetEmail: "alice@example.com",
+    summary: "Merged 1 duplicate account into Alice Studio (alice_12)",
+    createdAt: past,
+    updatedAt: past,
+  });
+  await assertSucceeds(mergeBatch.commit());
 });

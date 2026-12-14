@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -420,7 +422,20 @@ private fun AuthenticatedStudioShell(
         repository.ensureUserAccount(user)
     }
 
+    val sessionViewModelStore = remember(user.uid) { ViewModelStore() }
+    val sessionViewModelStoreOwner = remember(sessionViewModelStore) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore = sessionViewModelStore
+        }
+    }
+    DisposableEffect(sessionViewModelStore) {
+        onDispose {
+            sessionViewModelStore.clear()
+        }
+    }
+
     val viewModel: BatchFilterViewModel = viewModel(
+        viewModelStoreOwner = sessionViewModelStoreOwner,
         key = user.uid,
         factory = viewModelFactory {
             initializer {
@@ -452,6 +467,7 @@ private fun AuthenticatedStudioShell(
 
     val adminViewModel: AdminViewModel? = if (isAdmin) {
         viewModel(
+            viewModelStoreOwner = sessionViewModelStoreOwner,
             key = "admin_${user.uid}",
             factory = viewModelFactory {
                 initializer {
@@ -1014,6 +1030,7 @@ private fun AuthenticatedStudioShell(
                                     onToggleUserAutoRenewal = adminViewModel::toggleUserAutoRenewal,
                                     onSetUserSuspended = adminViewModel::setUserAccountStatus,
                                     onSetUserLifetimeAccess = adminViewModel::setUserLifetimeAccess,
+                                    onMergeDuplicateAccounts = adminViewModel::mergeDuplicateAccounts,
                                     onGrantAdminAccess = adminViewModel::grantAdminAccess,
                                     onRevokeAdminAccess = adminViewModel::revokeAdminAccess,
                                     onSaveGlobalConfig = adminViewModel::saveGlobalConfig

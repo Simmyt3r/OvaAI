@@ -602,13 +602,46 @@ class PlayBillingManager(
         fun isValidBackendUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
             if (trimmed.isEmpty()) return false
-            val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
-            val host = parsed.host?.lowercase().orEmpty()
-            return parsed.scheme.equals("https", ignoreCase = true) && host.isNotEmpty()
+            val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("https", ignoreCase = true)) return false
+            if (!uri.userInfo.isNullOrEmpty()) return false
+            val host = uri.host?.lowercase()?.trimEnd('.')?.takeIf { it.isNotEmpty() } ?: return false
+            if (host == "localhost" ||
+                host.endsWith(".localhost") ||
+                host.endsWith(".local") ||
+                host.endsWith(".internal")
+            ) {
+                return false
+            }
+            if (isPrivateOrLoopbackIpLiteral(host)) return false
+            return true
+        }
+
+        private fun isPrivateOrLoopbackIpLiteral(host: String): Boolean {
+            val unbracketed = host.removePrefix("[").removeSuffix("]")
+            if (unbracketed == "::1" || unbracketed == "::" || unbracketed.startsWith("fe80:") ||
+                unbracketed.startsWith("fc") || unbracketed.startsWith("fd")
+            ) {
+                return true
+            }
+            val octets = unbracketed.split('.')
+            if (octets.size != 4) return false
+            val nums = octets.map { it.toIntOrNull() ?: return false }
+            if (nums.any { it !in 0..255 }) return false
+            val (a, b) = nums[0] to nums[1]
+            return a == 0 ||
+                a == 10 ||
+                a == 127 ||
+                (a == 100 && b in 64..127) ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 168)
         }
 
         private fun createDefaultHttpClient(): OkHttpClient {
             return OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)

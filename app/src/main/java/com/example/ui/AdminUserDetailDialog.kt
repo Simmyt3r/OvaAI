@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Button
@@ -70,13 +71,16 @@ import java.util.Locale
 @Composable
 fun AdminUserDetailDialog(
     detail: AdminSelectedUserDetail,
+    currentAdminUid: String,
+    duplicatePeers: List<UserAccount>,
     isMutating: Boolean,
     onDismiss: () -> Unit,
     onApplyPlan: (UserAccount, SubscriptionTier, BillingCycle) -> Unit,
     onResetQuota: (UserAccount) -> Unit,
     onToggleAutoRenewal: (UserAccount, Boolean) -> Unit,
     onSetSuspended: (UserAccount, Boolean) -> Unit,
-    onSetLifetimeAccess: (UserAccount, Boolean) -> Unit
+    onSetLifetimeAccess: (UserAccount, Boolean) -> Unit,
+    onMergeDuplicates: (List<UserAccount>) -> Unit
 ) {
     val user = detail.user
     var selectedTier by remember(user.userId, user.tier) {
@@ -200,6 +204,78 @@ fun AdminUserDetailDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StudioColors.TextMuted
                             )
+                        }
+                    }
+                }
+
+                if (duplicatePeers.isNotEmpty()) {
+                    val includesCurrentAdmin = duplicatePeers.any { it.userId == currentAdminUid }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = StudioColors.SkippedBg.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, StudioColors.SkippedBg.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MergeType,
+                                    contentDescription = null,
+                                    tint = StudioColors.SkippedBg,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "DUPLICATE ACCOUNTS (${duplicatePeers.size} EXTRA)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StudioColors.SkippedBg
+                                )
+                            }
+                            Text(
+                                text = "Other records share ${user.email}. Merging preserves the highest plan, Lifetime access, referral count, and weekly usage into this primary record and removes the extra entries.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StudioColors.TextSoft
+                            )
+                            duplicatePeers.forEach { dup ->
+                                Text(
+                                    text = "• ${dup.userId} · ${dup.subscriptionTier.displayName} · ${dup.effectiveWeeklyUsed()} wk · ${dup.referralCount} ref(s)",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    color = StudioColors.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (includesCurrentAdmin) {
+                                Text(
+                                    text = "One duplicate is your active Admin account. Open that record instead to keep it as primary.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioColors.SkippedBg
+                                )
+                            } else {
+                                Button(
+                                    onClick = { onMergeDuplicates(duplicatePeers) },
+                                    enabled = !isMutating,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = StudioColors.SkippedBg,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("admin_merge_duplicates_button")
+                                ) {
+                                    Text(
+                                        text = "Merge ${duplicatePeers.size} Duplicate(s) into This Account",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -361,6 +361,9 @@ data class StudioGlobalConfig(
 
 data class AdminDashboardMetrics(
     val totalUsers: Int = 0,
+    val uniqueUsersCount: Int = 0,
+    val duplicateAccountCount: Int = 0,
+    val duplicateEmails: Set<String> = emptySet(),
     val paidSubscribers: Int = 0,
     val freeUsers: Int = 0,
     val padiUsers: Int = 0,
@@ -383,6 +386,15 @@ data class AdminDashboardMetrics(
             var weeklyPhotos = 0
             var suspended = 0
             var attention = 0
+
+            val emailCounts = users
+                .mapNotNull { account ->
+                    account.email.trim().lowercase().takeIf { it.isNotBlank() }
+                }
+                .groupingBy { it }
+                .eachCount()
+            val duplicateEmails = emailCounts.filterValues { it > 1 }.keys
+            val duplicateCount = emailCounts.values.filter { it > 1 }.sumOf { it - 1 }
 
             for (u in users) {
                 if (u.isSuspended) suspended++
@@ -410,6 +422,9 @@ data class AdminDashboardMetrics(
 
             return AdminDashboardMetrics(
                 totalUsers = users.size,
+                uniqueUsersCount = (users.size - duplicateCount).coerceAtLeast(0),
+                duplicateAccountCount = duplicateCount,
+                duplicateEmails = duplicateEmails,
                 paidSubscribers = padi + family + royal,
                 freeUsers = free,
                 padiUsers = padi,

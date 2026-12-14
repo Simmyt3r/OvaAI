@@ -44,22 +44,30 @@ service cloud.firestore {
     }
 
     function isValidUserAccount(data) {
-      return data.userId is string && isValidId(data.userId) &&
+      let photo = data.get('photoUrl', null);
+      let payRef = data.get('lastPaymentReference', null);
+      let expAt = data.get('subscriptionExpiresAt', null);
+      let refCode = data.get('referralCode', null);
+      let refByUid = data.get('referredByUid', null);
+      let refByCode = data.get('referredByCode', null);
+      let refCount = data.get('referralCount', 0);
+      let lifeSrc = data.get('lifetimeSource', null);
+      return isValidId(data.userId) &&
              data.email is string && data.email.size() <= 200 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
-             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
-             (!('lastPaymentReference' in data) || data.lastPaymentReference == null || (data.lastPaymentReference is string && isValidId(data.lastPaymentReference))) &&
-             (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'cancelled', 'past_due']) &&
-             (!('accountStatus' in data) || data.accountStatus in ['active', 'suspended']) &&
-             (!('autoRenewEnabled' in data) || data.autoRenewEnabled is bool) &&
-             (!('subscriptionExpiresAt' in data) || data.subscriptionExpiresAt == null || data.subscriptionExpiresAt is timestamp) &&
-             (!('referralCode' in data) || data.referralCode == null || (data.referralCode is string && data.referralCode.size() >= 6 && data.referralCode.size() <= 20 && data.referralCode.matches('^[A-Z0-9]+$'))) &&
-             (!('referredByUid' in data) || data.referredByUid == null || (data.referredByUid is string && isValidId(data.referredByUid))) &&
-             (!('referredByCode' in data) || data.referredByCode == null || (data.referredByCode is string && data.referredByCode.size() >= 6 && data.referredByCode.size() <= 20)) &&
-             (!('referralCount' in data) || (data.referralCount is int && data.referralCount >= 0 && data.referralCount <= 1000000)) &&
-             (!('referralQualified' in data) || data.referralQualified is bool) &&
-             (!('lifetimeAccess' in data) || data.lifetimeAccess is bool) &&
-             (!('lifetimeSource' in data) || data.lifetimeSource == null || data.lifetimeSource in ['referral_100', 'admin_grant']) &&
+             (photo == null || (photo is string && photo.size() <= 500)) &&
+             (payRef == null || isValidId(payRef)) &&
+             data.get('subscriptionStatus', 'active') in ['active', 'cancelled', 'past_due'] &&
+             data.get('accountStatus', 'active') in ['active', 'suspended'] &&
+             data.get('autoRenewEnabled', true) is bool &&
+             (expAt == null || expAt is timestamp) &&
+             (refCode == null || (refCode is string && refCode.size() >= 6 && refCode.size() <= 20 && refCode.matches('^[A-Z0-9]+$'))) &&
+             (refByUid == null || isValidId(refByUid)) &&
+             (refByCode == null || (refByCode is string && refByCode.size() >= 6 && refByCode.size() <= 20)) &&
+             (refCount is int && refCount >= 0 && refCount <= 1000000) &&
+             data.get('referralQualified', false) is bool &&
+             data.get('lifetimeAccess', false) is bool &&
+             (lifeSrc == null || lifeSrc in ['referral_100', 'admin_grant']) &&
              data.tier in ['free', 'padi', 'family', 'royal'] &&
              data.billingCycle in ['monthly', 'yearly'] &&
              data.weeklyUsedCount is int && data.weeklyUsedCount >= 0 && data.weeklyUsedCount <= 100000 &&
@@ -119,6 +127,9 @@ service cloud.firestore {
              (
                (
                  data.channel == 'google_play' &&
+                 'productId' in data && data.productId == 'ovaai_' + data.tier &&
+                 'purchaseToken' in data && data.purchaseToken is string &&
+                 data.purchaseToken.size() >= 10 && data.purchaseToken.size() <= 500 &&
                  data.currency is string && data.currency.size() == 3 && data.currency.matches('^[A-Z]{3}$') &&
                  data.amountKobo is int && data.amountKobo >= 0 && data.amountKobo <= 1000000000
                ) ||
@@ -145,7 +156,7 @@ service cloud.firestore {
     function isValidAuditLog(data) {
       return data.adminUid is string && isValidId(data.adminUid) &&
              data.adminEmail is string && data.adminEmail.size() <= 200 &&
-             data.action in ['plan_updated', 'quota_reset', 'renewal_toggled', 'status_changed', 'admin_granted', 'admin_revoked', 'config_updated', 'lifetime_granted', 'lifetime_revoked'] &&
+             data.action in ['plan_updated', 'quota_reset', 'renewal_toggled', 'status_changed', 'admin_granted', 'admin_revoked', 'config_updated', 'lifetime_granted', 'lifetime_revoked', 'account_merged'] &&
              data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 128 &&
              data.targetEmail is string && data.targetEmail.size() <= 200 &&
              data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 280 &&
@@ -238,6 +249,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /play_purchase_tokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
     match /referral_codes/{code} {
       allow get: if isSignedIn() && code.size() >= 6 && code.size() <= 20 && code.matches('^[A-Z0-9]+$');
       allow list: if false;
@@ -246,6 +261,8 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['code', 'userId', 'displayName', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['code', 'userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                       get(/databases/$(database)/documents/users/$(request.auth.uid)).data.referralCode == code &&
                        isValidReferralCodeDoc(incoming(), code);
 
       allow update, delete: if false;
@@ -339,8 +356,8 @@ service cloud.firestore {
     function isValidWeeklyQuotaUpdate(inc, ext) {
       return (
         ext.tier == 'royal' ||
-        ('lifetimeAccess' in ext && ext.lifetimeAccess == true) ||
-        ('referralCount' in ext && ext.referralCount >= 100) ||
+        ext.get('lifetimeAccess', false) == true ||
+        ext.get('referralCount', 0) >= 100 ||
         (ext.tier == 'free' && inc.weeklyUsedCount <= 1) ||
         (ext.tier == 'padi' && inc.weeklyUsedCount <= 10) ||
         (ext.tier == 'family' && inc.weeklyUsedCount <= 30)
@@ -359,94 +376,96 @@ service cloud.firestore {
       );
     }
 
-    function canOwnerUpdateUser(userId, changed, inc, ext) {
-      return request.auth.uid == userId &&
-             (!('accountStatus' in ext) || ext.accountStatus == 'active') &&
+    function subscriptionsAllowed() {
+      return !exists(/databases/$(database)/documents/app_config/global) ||
+             get(/databases/$(database)/documents/app_config/global).data.get('subscriptionsEnabled', true) == true;
+    }
+
+    function hasValidPaidUpgradeReceipt(userId, inc) {
+      let receipt = getAfter(/databases/$(database)/documents/users/$(userId)/payments/$(inc.lastPaymentReference)).data;
+      return subscriptionsAllowed() &&
+             receipt.userId == userId &&
+             receipt.tier == inc.tier &&
+             receipt.billingCycle == inc.billingCycle &&
+             receipt.status == 'success';
+    }
+
+    function canOwnerUpdateUser(userId) {
+      let inc = request.resource.data;
+      let ext = resource.data;
+      let changed = inc.diff(ext).affectedKeys();
+      return ext.get('accountStatus', 'active') == 'active' &&
              (
-               (
+               ('weeklyUsedCount' in changed || 'weekStartedAt' in changed) ? (
                  changed.hasOnly(['weeklyUsedCount', 'weekStartedAt', 'updatedAt']) &&
                  isValidWeeklyQuotaUpdate(inc, ext)
-               ) ||
-               changed.hasOnly(['autoRenewEnabled', 'subscriptionStatus', 'updatedAt']) ||
-               changed.hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) ||
-               (
-                 inc.tier == 'free' &&
-                 changed.hasOnly(['tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled', 'subscriptionExpiresAt', 'updatedAt'])
-               ) ||
-               (
-                 changed.hasOnly(['referralCode', 'referralCount', 'lifetimeAccess', 'updatedAt']) &&
-                 (!('referralCode' in ext) || ext.referralCode == null || ext.referralCode == '') &&
-                 inc.referralCount == (('referralCount' in ext) ? ext.referralCount : 0) &&
-                 inc.lifetimeAccess == (('lifetimeAccess' in ext) ? ext.lifetimeAccess : false)
-               ) ||
-               (
-                 changed.hasOnly(['lifetimeAccess', 'lifetimeSource', 'updatedAt']) &&
-                 'referralCount' in ext &&
-                 ext.referralCount >= 100 &&
-                 inc.lifetimeAccess == true &&
-                 inc.lifetimeSource == 'referral_100'
-               ) ||
-               (
+               ) :
+               ('lastPaymentReference' in changed) ? (
                  changed.hasOnly([
                    'tier', 'billingCycle', 'lastPaymentReference', 'subscriptionStatus',
                    'autoRenewEnabled', 'subscriptionExpiresAt', 'referralQualified', 'updatedAt'
                  ]) &&
+                 changed.hasAll([
+                   'lastPaymentReference', 'subscriptionExpiresAt', 'updatedAt'
+                 ]) &&
                  inc.tier in ['padi', 'family', 'royal'] &&
-                 'lastPaymentReference' in inc &&
                  inc.lastPaymentReference is string &&
                  inc.lastPaymentReference.size() >= 6 &&
+                 inc.lastPaymentReference != ext.get('lastPaymentReference', null) &&
+                 hasValidPaidUpgradeReceipt(userId, inc) &&
                  (
-                   !('referralQualified' in inc) ||
-                   inc.referralQualified == (('referralQualified' in ext) ? ext.referralQualified : false) ||
+                   inc.get('referralQualified', false) == ext.get('referralQualified', false) ||
                    (
-                     'referredByUid' in ext &&
-                     ext.referredByUid is string &&
-                     (!('referralQualified' in ext) || ext.referralQualified == false) &&
+                     ext.get('referredByUid', null) is string &&
+                     ext.get('referralQualified', false) == false &&
                      inc.referralQualified == true &&
                      getAfter(/databases/$(database)/documents/referrals/$(userId)).data.status == 'subscribed'
                    )
                  )
-               ) ||
-               (
+               ) :
+               ('tier' in changed || 'billingCycle' in changed || 'subscriptionExpiresAt' in changed) ? (
+                 changed.hasOnly(['tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled', 'subscriptionExpiresAt', 'updatedAt']) &&
+                 inc.tier == 'free' &&
+                 inc.subscriptionStatus == 'active' &&
+                 inc.autoRenewEnabled == true &&
+                 inc.subscriptionExpiresAt == null
+               ) :
+               ('autoRenewEnabled' in changed || 'subscriptionStatus' in changed) ? (
+                 changed.hasOnly(['autoRenewEnabled', 'subscriptionStatus', 'updatedAt']) &&
+                 ext.tier in ['padi', 'family', 'royal'] &&
+                 ext.subscriptionStatus in ['active', 'cancelled'] &&
+                 inc.subscriptionStatus == (inc.autoRenewEnabled ? 'active' : 'cancelled')
+               ) :
+               ('referralCode' in changed) ? (
+                 changed.hasOnly(['referralCode', 'referralCount', 'lifetimeAccess', 'updatedAt']) &&
+                 ext.get('referralCode', '') in [null, ''] &&
+                 inc.referralCount == ext.get('referralCount', 0) &&
+                 inc.lifetimeAccess == ext.get('lifetimeAccess', false)
+               ) :
+               ('lifetimeAccess' in changed || 'lifetimeSource' in changed) ? (
+                 changed.hasOnly(['lifetimeAccess', 'lifetimeSource', 'updatedAt']) &&
+                 ext.get('referralCount', 0) >= 100 &&
+                 inc.lifetimeAccess == true &&
+                 inc.lifetimeSource == 'referral_100'
+               ) :
+               ('referredByUid' in changed || 'referredByCode' in changed) ? (
                  changed.hasOnly(['referredByUid', 'referredByCode', 'referralQualified', 'updatedAt']) &&
-                 (!('referredByUid' in ext) || ext.referredByUid == null) &&
-                 'referredByUid' in inc &&
-                 inc.referredByUid is string &&
+                 ext.get('referredByUid', null) == null &&
+                 inc.get('referredByUid', null) is string &&
                  inc.referredByUid != userId &&
                  hasValidReferralClaimAfter(userId, inc, ext)
-               ) ||
-               (
+               ) :
+               ('referralQualified' in changed) ? (
                  changed.hasOnly(['referralQualified', 'updatedAt']) &&
                  ext.tier in ['padi', 'family', 'royal'] &&
                  ext.subscriptionStatus == 'active' &&
-                 'referredByUid' in ext &&
-                 ext.referredByUid is string &&
-                 (!('referralQualified' in ext) || ext.referralQualified == false) &&
+                 ext.get('referredByUid', null) is string &&
+                 ext.get('referralQualified', false) == false &&
                  inc.referralQualified == true &&
                  getAfter(/databases/$(database)/documents/referrals/$(userId)).data.status == 'subscribed'
+               ) : (
+                 changed.hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt'])
                )
-             );
-    }
-
-    function canUpdateUser(userId) {
-      let inc = request.resource.data;
-      let ext = resource.data;
-      let changed = inc.diff(ext).affectedKeys();
-      return canOwnerUpdateUser(userId, changed, inc, ext) ||
-             (
-               request.auth.uid != userId &&
-               changed.hasOnly(['referralCount', 'updatedAt']) &&
-               inc.referralCount == (('referralCount' in ext) ? ext.referralCount + 1 : 1) &&
-               hasValidCrossUserReferralAfter(userId)
-             ) ||
-             (
-               changed.hasOnly([
-                 'tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled',
-                 'subscriptionExpiresAt', 'weeklyUsedCount', 'weekStartedAt',
-                 'accountStatus', 'lastPaymentReference', 'referralCount', 'referralQualified',
-                 'lifetimeAccess', 'lifetimeSource', 'updatedAt'
-               ]) &&
-               isAdmin()
              );
     }
 
@@ -460,12 +479,12 @@ service cloud.firestore {
                        incoming().userId == request.auth.uid &&
                        incoming().tier == 'free' &&
                        incoming().weeklyUsedCount == 0 &&
-                       (!('accountStatus' in incoming()) || incoming().accountStatus == 'active') &&
-                       (!('referralCount' in incoming()) || incoming().referralCount == 0) &&
-                       (!('referralQualified' in incoming()) || incoming().referralQualified == false) &&
-                       (!('lifetimeAccess' in incoming()) || incoming().lifetimeAccess == false) &&
-                       (!('lifetimeSource' in incoming()) || incoming().lifetimeSource == null) &&
-                       (!('referredByUid' in incoming()) || incoming().referredByUid == null) &&
+                       incoming().get('accountStatus', 'active') == 'active' &&
+                       incoming().get('referralCount', 0) == 0 &&
+                       incoming().get('referralQualified', false) == false &&
+                       incoming().get('lifetimeAccess', false) == false &&
+                       incoming().get('lifetimeSource', null) == null &&
+                       incoming().get('referredByUid', null) == null &&
                        incoming().keys().hasAll([
                          'userId', 'email', 'displayName', 'tier', 'billingCycle',
                          'weeklyUsedCount', 'weekStartedAt', 'createdAt', 'updatedAt'
@@ -483,10 +502,35 @@ service cloud.firestore {
                        isValidId(userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       isValidUserAccount(incoming()) &&
-                       canUpdateUser(userId);
+                       (
+                         (
+                           request.auth.uid != userId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['referralCount', 'updatedAt']) &&
+                           incoming().referralCount == existing().get('referralCount', 0) + 1 &&
+                           incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                           hasValidCrossUserReferralAfter(userId)
+                         ) ||
+                         (
+                           (
+                             (
+                               request.auth.uid == userId &&
+                               canOwnerUpdateUser(userId)
+                             ) ||
+                             (
+                               isAdmin() &&
+                               incoming().diff(existing()).affectedKeys().hasOnly([
+                                 'tier', 'billingCycle', 'subscriptionStatus', 'autoRenewEnabled',
+                                 'subscriptionExpiresAt', 'weeklyUsedCount', 'weekStartedAt',
+                                 'accountStatus', 'lastPaymentReference', 'referralCount', 'referralQualified',
+                                 'lifetimeAccess', 'lifetimeSource', 'updatedAt'
+                               ])
+                             )
+                           ) &&
+                           isValidUserAccount(incoming())
+                         )
+                       );
 
-      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow delete: if isAdmin() && isValidId(userId) && userId != request.auth.uid;
 
       match /history/{historyId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(historyId) && (request.auth.uid == userId || isAdmin());
