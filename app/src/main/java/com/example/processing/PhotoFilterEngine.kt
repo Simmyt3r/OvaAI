@@ -356,15 +356,16 @@ class PhotoFilterEngine(private val context: Context) {
             }
         }
 
-        fun getOutputExtension(mime: String): String = when (mime) {
-            "image/png" -> "png"
-            "image/webp" -> "webp"
+        fun getOutputExtension(mime: String): String = when {
+            mime.startsWith("video/") -> "mp4"
+            mime == "image/png" -> "png"
+            mime == "image/webp" -> "webp"
             else -> "jpg"
         }
 
-        private fun resolveConfinedOutputFile(outputDir: File, fileName: String): File {
+        internal fun resolveConfinedOutputFile(outputDir: File, fileName: String): File {
             val safeName = File(fileName).name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .ifBlank { "photo.jpg" }
+                .ifBlank { "media_item" }
             val dirCanonical = outputDir.canonicalFile
             val target = File(dirCanonical, safeName).canonicalFile
             val prefix = dirCanonical.path.trimEnd(File.separatorChar) + File.separator

@@ -63,6 +63,7 @@ fun BatchStudioScreen(
     onCustomPrefixChange: (String) -> Unit,
     onWatermarkToggle: (Boolean) -> Unit,
     onWatermarkTextChange: (String) -> Unit,
+    onMuteVideoAudioChange: (Boolean) -> Unit,
     onApplyBatch: () -> Unit,
     onCancelWork: () -> Unit,
     onSaveToGallery: () -> Unit,
@@ -214,6 +215,8 @@ fun BatchStudioScreen(
                         adjustments = uiState.adjustments,
                         watermarkEnabled = uiState.watermarkEnabled,
                         watermarkText = uiState.watermarkText,
+                        muteVideoAudio = uiState.muteVideoAudio,
+                        onMuteVideoAudioChange = onMuteVideoAudioChange,
                         onSelectPreviewPhoto = onSelectPreviewPhoto
                     )
                 }
@@ -253,11 +256,14 @@ fun BatchStudioScreen(
                     customPrefix = uiState.customPrefix,
                     watermarkEnabled = uiState.watermarkEnabled,
                     watermarkText = uiState.watermarkText,
+                    hasVideos = uiState.hasVideos,
+                    muteVideoAudio = uiState.muteVideoAudio,
                     enabled = !uiState.isBusy,
                     onTemplateSelected = onTemplateSelected,
                     onCustomPrefixChange = onCustomPrefixChange,
                     onWatermarkToggle = onWatermarkToggle,
-                    onWatermarkTextChange = onWatermarkTextChange
+                    onWatermarkTextChange = onWatermarkTextChange,
+                    onMuteVideoAudioChange = onMuteVideoAudioChange
                 )
             }
 

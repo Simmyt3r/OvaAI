@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compare
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -101,12 +103,16 @@ fun LiveFilterPreviewCard(
     adjustments: FilterAdjustments,
     watermarkEnabled: Boolean,
     watermarkText: String,
+    muteVideoAudio: Boolean,
+    onMuteVideoAudioChange: (Boolean) -> Unit,
     onSelectPreviewPhoto: (String) -> Unit
 ) {
     if (photos.isEmpty()) return
 
     var splitFraction by remember { mutableFloatStateOf(0.55f) }
     var containerWidthPx by remember { mutableFloatStateOf(1f) }
+
+    val isVideoPreview = activePreviewPhoto?.isVideo == true
 
     val androidMatrix = remember(activeFilter, strength, adjustments) {
         PhotoFilterEngine.buildBlendedFilterMatrix(activeFilter, strength, adjustments)
@@ -123,37 +129,57 @@ fun LiveFilterPreviewCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Compare,
+                    imageVector = if (isVideoPreview) Icons.Rounded.Videocam else Icons.Rounded.Compare,
                     contentDescription = null,
                     tint = StudioColors.Accent,
                     modifier = Modifier.size(18.dp)
                 )
                 Column {
                     Text(
-                        text = stringResource(R.string.live_preview_title),
+                        text = if (isVideoPreview) {
+                            stringResource(R.string.live_video_preview_title)
+                        } else {
+                            stringResource(R.string.live_preview_title)
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = StudioColors.TextPrimary
                     )
                     Text(
-                        text = stringResource(R.string.live_preview_hint),
+                        text = if (isVideoPreview) {
+                            stringResource(R.string.live_video_preview_hint)
+                        } else {
+                            stringResource(R.string.live_preview_hint)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioColors.TextMuted
                     )
                 }
             }
-            Text(
-                text = "${(splitFraction * 100f).roundToInt()}%",
-                style = MaterialTheme.typography.labelMedium,
-                color = StudioColors.Accent
-            )
+            if (!isVideoPreview) {
+                Text(
+                    text = "${(splitFraction * 100f).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = StudioColors.Accent
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (previewBitmap == null || previewBitmap.isRecycled) {
+        if (isVideoPreview && activePreviewPhoto != null) {
+            LiveVideoPreviewContent(
+                video = activePreviewPhoto,
+                activeFilter = activeFilter,
+                strength = strength,
+                adjustments = adjustments,
+                muteVideoAudio = muteVideoAudio,
+                onMuteVideoAudioChange = onMuteVideoAudioChange
+            )
+        } else if (previewBitmap == null || previewBitmap.isRecycled) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -326,15 +352,29 @@ fun LiveFilterPreviewCard(
                             if (selected) StudioColors.AccentActiveBorder else StudioColors.BorderLine
                         ),
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
                             .clickable { onSelectPreviewPhoto(photo.id) }
                     ) {
-                        Text(
-                            text = "Photo #${idx + 1}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                            color = if (selected) StudioColors.Accent else StudioColors.TextSoft,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (photo.isVideo) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    tint = if (selected) StudioColors.Accent else StudioColors.TextSoft,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Text(
+                                text = if (photo.isVideo) "Video #${idx + 1}" else "Photo #${idx + 1}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                color = if (selected) StudioColors.Accent else StudioColors.TextSoft
+                            )
+                        }
                     }
                 }
             }
@@ -579,11 +619,14 @@ fun ExportTemplateAndWatermarkCard(
     customPrefix: String,
     watermarkEnabled: Boolean,
     watermarkText: String,
+    hasVideos: Boolean,
+    muteVideoAudio: Boolean,
     enabled: Boolean,
     onTemplateSelected: (FilenameTemplate) -> Unit,
     onCustomPrefixChange: (String) -> Unit,
     onWatermarkToggle: (Boolean) -> Unit,
-    onWatermarkTextChange: (String) -> Unit
+    onWatermarkTextChange: (String) -> Unit,
+    onMuteVideoAudioChange: (Boolean) -> Unit
 ) {
     StudioPanelCard {
         Text(
@@ -668,7 +711,11 @@ fun ExportTemplateAndWatermarkCard(
                 )
                 Text(
                     text = if (watermarkEnabled) {
-                        "Adds a subtle bottom-right tag to each export"
+                        if (hasVideos) {
+                            "Adds a subtle bottom-right tag to photos only"
+                        } else {
+                            "Adds a subtle bottom-right tag to each export"
+                        }
                     } else {
                         "Off by default — exports stay watermark-free"
                     },
@@ -699,7 +746,7 @@ fun ExportTemplateAndWatermarkCard(
                 onValueChange = onWatermarkTextChange,
                 enabled = enabled,
                 singleLine = true,
-                label = { Text("Watermark text") },
+                label = { Text("Watermark text (photos only)") },
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = StudioColors.Accent,
                     unfocusedBorderColor = StudioColors.BorderLine,
@@ -710,6 +757,64 @@ fun ExportTemplateAndWatermarkCard(
                     .fillMaxWidth()
                     .testTag("watermark_text_input")
             )
+        }
+
+        if (hasVideos) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(StudioColors.SurfaceInset)
+                    .border(1.dp, StudioColors.BorderLine, RoundedCornerShape(12.dp))
+                    .clickable(enabled = enabled) { onMuteVideoAudioChange(!muteVideoAudio) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                        contentDescription = null,
+                        tint = if (muteVideoAudio) StudioColors.SkippedBg else StudioColors.Accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column {
+                        Text(
+                            text = stringResource(R.string.mute_video_audio_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 12.5.sp),
+                            color = StudioColors.TextPrimary
+                        )
+                        Text(
+                            text = if (muteVideoAudio) {
+                                stringResource(R.string.mute_video_audio_on_subtitle)
+                            } else {
+                                stringResource(R.string.mute_video_audio_off_subtitle)
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StudioColors.TextMuted
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Switch(
+                    checked = muteVideoAudio,
+                    onCheckedChange = onMuteVideoAudioChange,
+                    enabled = enabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = StudioColors.AccentOn,
+                        checkedTrackColor = StudioColors.Accent,
+                        uncheckedThumbColor = StudioColors.TextSoft,
+                        uncheckedTrackColor = StudioColors.CountPillBg,
+                        uncheckedBorderColor = StudioColors.BorderLine
+                    ),
+                    modifier = Modifier.testTag("mute_video_audio_switch")
+                )
+            }
         }
     }
 }

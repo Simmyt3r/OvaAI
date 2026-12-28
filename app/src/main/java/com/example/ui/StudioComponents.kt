@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.OfflineBolt
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,11 +90,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
 import com.example.R
 import com.example.model.BatchPhoto
 import com.example.model.FilterPreset
 import com.example.model.ProgressState
+import com.example.model.formatMediaDuration
 import com.example.ui.theme.LocalThemeController
 import com.example.ui.theme.StudioColors
 import kotlin.math.roundToInt
@@ -522,10 +526,16 @@ fun BatchPhotoCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val imageModel = remember(photo.id, photo.editedResult?.cacheBust, photo.sourceUri) {
+    val imageModel = remember(photo.id, photo.editedResult?.cacheBust, photo.sourceUri, photo.isVideo) {
         val data: Any = photo.editedResult?.file ?: photo.sourceUri
         ImageRequest.Builder(context)
             .data(data)
+            .apply {
+                if (photo.isVideo) {
+                    decoderFactory(VideoFrameDecoder.Factory())
+                    videoFrameMillis(0L)
+                }
+            }
             .size(360)
             .crossfade(true)
             .build()
@@ -611,6 +621,37 @@ fun BatchPhotoCard(
                 color = Color.White,
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
             )
+        }
+
+        if (photo.isVideo) {
+            Surface(
+                shape = RoundedCornerShape(7.dp),
+                color = Color.Black.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Video",
+                        tint = StudioColors.Accent,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = photo.durationMs?.let { formatMediaDuration(it) } ?: "VID",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            letterSpacing = 0.2.sp
+                        ),
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         val removeCd = stringResource(R.string.remove_photo_cd, photo.displayName)

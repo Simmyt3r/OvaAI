@@ -264,9 +264,9 @@ private fun HistoryEntryCard(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     val resLabel = if (entry.fullResolution) "Full res" else "2560px"
-                    val photoUnit = if (entry.photoCount == 1L) "photo" else "photos"
+                    val itemUnit = if (entry.photoCount == 1L) "item" else "items"
                     Text(
-                        text = "${entry.photoCount} $photoUnit · $resLabel · $dateText",
+                        text = "${entry.photoCount} $itemUnit · $resLabel · $dateText",
                         style = MaterialTheme.typography.bodySmall,
                         color = StudioColors.TextMuted
                     )

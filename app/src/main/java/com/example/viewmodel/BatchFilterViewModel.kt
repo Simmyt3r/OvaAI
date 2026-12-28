@@ -18,6 +18,7 @@ import com.example.model.BillingCycle
 import com.example.model.FilenameTemplate
 import com.example.model.FilterAdjustments
 import com.example.model.FilterPreset
+import com.example.model.MediaType
 import com.example.model.PaymentReceipt
 import com.example.model.PlayBillingCheckoutState
 import com.example.model.PlayBillingConnectionStatus
@@ -31,6 +32,7 @@ import com.example.model.UiState
 import com.example.model.UserAccount
 import com.example.processing.BatchExportManager
 import com.example.processing.PhotoFilterEngine
+import com.example.processing.VideoFilterEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -59,6 +61,7 @@ import kotlin.math.roundToInt
 
 class BatchFilterViewModel(
     private val filterEngine: PhotoFilterEngine,
+    private val videoEngine: VideoFilterEngine,
     private val exportManager: BatchExportManager,
     private val repository: StudioRepository,
     private val billingManager: PlayBillingManager,
@@ -213,11 +216,17 @@ class BatchFilterViewModel(
     init {
         viewModelScope.launch {
             _uiState
-                .map { it.activePreviewPhoto?.let { photo -> photo.id to photo.sourceUri } }
+                .map { state ->
+                    state.activePreviewPhoto?.let { photo ->
+                        Triple(photo.id, photo.sourceUri, photo.isVideo)
+                    }
+                }
                 .distinctUntilChanged()
-                .collect { pair ->
-                    val decoded = pair?.let { (_, uri) ->
-                        filterEngine.decodePreviewBitmap(uri)
+                .collect { target ->
+                    val decoded = if (target != null && !target.third) {
+                        filterEngine.decodePreviewBitmap(target.second)
+                    } else {
+                        null
                     }
                     val previous = _previewBitmap.value
                     _previewBitmap.value = decoded
@@ -268,24 +277,50 @@ class BatchFilterViewModel(
     fun addPhotos(uris: List<Uri>) {
         if (uris.isEmpty() || _uiState.value.isBusy) return
         viewModelScope.launch {
-            var addedCount = 0
+            var addedPhotos = 0
+            var addedVideos = 0
             var rejectedCount = 0
             val additions = mutableListOf<BatchPhoto>()
 
             for (uri in uris) {
                 val (name, mime) = filterEngine.inspectPhotoMetadata(uri)
-                if (mime.startsWith("image/") || mime == "application/octet-stream") {
-                    additions.add(
-                        BatchPhoto(
-                            id = UUID.randomUUID().toString(),
-                            sourceUri = uri,
-                            displayName = name,
-                            mimeType = if (mime.startsWith("image/")) mime else "image/jpeg"
+                val lowerName = name.lowercase()
+                val looksLikeVideo = mime.startsWith("video/") ||
+                    lowerName.endsWith(".mp4") ||
+                    lowerName.endsWith(".mov") ||
+                    lowerName.endsWith(".mkv") ||
+                    lowerName.endsWith(".webm") ||
+                    lowerName.endsWith(".3gp")
+                when {
+                    looksLikeVideo -> {
+                        val durationMs = videoEngine.extractDurationMs(uri)
+                        additions.add(
+                            BatchPhoto(
+                                id = UUID.randomUUID().toString(),
+                                sourceUri = uri,
+                                displayName = name,
+                                mimeType = if (mime.startsWith("video/")) mime else "video/mp4",
+                                mediaType = MediaType.VIDEO,
+                                durationMs = durationMs
+                            )
                         )
-                    )
-                    addedCount++
-                } else {
-                    rejectedCount++
+                        addedVideos++
+                    }
+                    mime.startsWith("image/") || mime == "application/octet-stream" -> {
+                        additions.add(
+                            BatchPhoto(
+                                id = UUID.randomUUID().toString(),
+                                sourceUri = uri,
+                                displayName = name,
+                                mimeType = if (mime.startsWith("image/")) mime else "image/jpeg",
+                                mediaType = MediaType.PHOTO
+                            )
+                        )
+                        addedPhotos++
+                    }
+                    else -> {
+                        rejectedCount++
+                    }
                 }
             }
 
@@ -300,12 +335,18 @@ class BatchFilterViewModel(
                         selectedPreviewPhotoId = nextPreviewId
                     )
                 }
-                showToast(
-                    if (addedCount == 1) "1 photo added." else "$addedCount photos added."
-                )
+                val toast = when {
+                    addedPhotos > 0 && addedVideos > 0 ->
+                        "$addedPhotos photo(s) & $addedVideos video(s) added."
+                    addedVideos == 1 -> "1 video added."
+                    addedVideos > 1 -> "$addedVideos videos added."
+                    addedPhotos == 1 -> "1 photo added."
+                    else -> "$addedPhotos photos added."
+                }
+                showToast(toast)
             }
             if (rejectedCount > 0) {
-                showToast("Some selected files were not recognized as images.")
+                showToast("Some selected files were not recognized as photos or videos.")
             }
         }
     }
@@ -413,6 +454,14 @@ class BatchFilterViewModel(
         _uiState.update { it.copy(fullResolution = enabled) }
     }
 
+    fun toggleMuteVideoAudio(muted: Boolean) {
+        if (_uiState.value.isBusy || _uiState.value.muteVideoAudio == muted) return
+        if (_uiState.value.photos.any { it.isVideo && (it.editedResult != null || it.errorMessage != null) }) {
+            clearAllEditedResults()
+        }
+        _uiState.update { it.copy(muteVideoAudio = muted) }
+    }
+
     fun saveCustomLook(name: String) {
         val state = _uiState.value
         val trimmed = name.trim()
@@ -487,7 +536,7 @@ class BatchFilterViewModel(
         val summary = buildString {
             append("OvaAI Look Recipe (silabs.com.ng)\n")
             append("• Look: ${entry.filterName} (${entry.strengthPercent}%)\n")
-            append("• Batch: ${entry.photoCount} photo(s) · ")
+            append("• Batch: ${entry.photoCount} item(s) · ")
             append(if (entry.fullResolution) "Full Resolution" else "Fast High-Res 2560px")
             if (entry.exposure != 0.0 || entry.contrast != 0.0 || entry.warmth != 0.0 || entry.saturation != 0.0 || entry.vignette != 0.0) {
                 append("\n• Adjustments: ")
@@ -558,9 +607,9 @@ class BatchFilterViewModel(
             val subscriptionsOpen = globalConfigState.value.subscriptionsEnabled
             val msg = if (subscriptionsOpen) {
                 if (remaining == 0) {
-                    "Weekly limit reached on $tierName plan. Upgrade to process more photos."
+                    "Weekly limit reached on $tierName plan. Upgrade to process more items."
                 } else {
-                    "$remaining photo(s) left this week on $tierName. Upgrade or select fewer photos."
+                    "$remaining item(s) left this week on $tierName. Upgrade or select fewer items."
                 }
             } else {
                 val resetDays = account.daysUntilReset()
@@ -571,7 +620,7 @@ class BatchFilterViewModel(
                         "Weekly $tierName limit reached. Resets in $resetDays days."
                     }
                 } else {
-                    "$remaining photo(s) left this week on $tierName. Select fewer photos."
+                    "$remaining item(s) left this week on $tierName. Select fewer items."
                 }
             }
             showToast(msg)
@@ -592,6 +641,9 @@ class BatchFilterViewModel(
         val watermarkEnabled = snapshot.watermarkEnabled
         val watermarkText = snapshot.watermarkText
 
+        val muteVideoAudio = snapshot.muteVideoAudio
+        val hasVideos = snapshot.hasVideos
+
         activeWorkJob?.cancel()
         activeWorkJob = viewModelScope.launch {
             _uiState.update {
@@ -602,10 +654,11 @@ class BatchFilterViewModel(
                         title = "Applying ${filter.label} (1 / $total)",
                         done = 0,
                         total = total,
-                        detail = if (fullResolution) {
-                            "Full-resolution mode · processing one photo at a time."
-                        } else {
-                            "Fast high-res mode (up to 2560px) · processing locally."
+                        detail = when {
+                            hasVideos && fullResolution -> "Full-res photos & MP4 videos · processing locally."
+                            hasVideos -> "Processing photos & videos locally (1 video = 1 weekly item)."
+                            fullResolution -> "Full-resolution mode · processing one photo at a time."
+                            else -> "Fast high-res mode (up to 2560px) · processing locally."
                         },
                         cancellable = true
                     )
@@ -629,26 +682,63 @@ class BatchFilterViewModel(
                         state.copy(
                             progress = state.progress.copy(
                                 visible = true,
-                                title = "Applying ${filter.label} (${index + 1} / $total)",
+                                title = if (photo.isVideo) {
+                                    "Encoding video (${index + 1} / $total)"
+                                } else {
+                                    "Applying ${filter.label} (${index + 1} / $total)"
+                                },
+                                detail = if (photo.isVideo) {
+                                    if (muteVideoAudio) "Applying ${filter.label} (muted)…" else "Applying ${filter.label}…"
+                                } else {
+                                    state.progress.detail
+                                },
                                 cancellable = true
                             )
                         )
                     }
 
                     val updatedPhoto = try {
-                        val result = filterEngine.processPhoto(
-                            photo = photo,
-                            index = index,
-                            filter = filter,
-                            strength = strength,
-                            adjustments = adjustments,
-                            fullResolution = fullResolution,
-                            filenameTemplate = template,
-                            customPrefix = customPrefix,
-                            watermarkEnabled = watermarkEnabled,
-                            watermarkText = watermarkText,
-                            outputDir = sessionCacheDir
-                        )
+                        val result = if (photo.isVideo) {
+                            videoEngine.processVideo(
+                                video = photo,
+                                index = index,
+                                filter = filter,
+                                strength = strength,
+                                adjustments = adjustments,
+                                filenameTemplate = template,
+                                customPrefix = customPrefix,
+                                muteAudio = muteVideoAudio,
+                                outputDir = sessionCacheDir,
+                                onProgressPercent = { pct ->
+                                    _uiState.update { s ->
+                                        s.copy(
+                                            progress = s.progress.copy(
+                                                title = "Encoding video (${index + 1} / $total) · $pct%",
+                                                detail = if (muteVideoAudio) {
+                                                    "Applying ${filter.label} · audio muted"
+                                                } else {
+                                                    "Applying ${filter.label} · keeping audio"
+                                                }
+                                            )
+                                        )
+                                    }
+                                }
+                            )
+                        } else {
+                            filterEngine.processPhoto(
+                                photo = photo,
+                                index = index,
+                                filter = filter,
+                                strength = strength,
+                                adjustments = adjustments,
+                                fullResolution = fullResolution,
+                                filenameTemplate = template,
+                                customPrefix = customPrefix,
+                                watermarkEnabled = watermarkEnabled,
+                                watermarkText = watermarkText,
+                                outputDir = sessionCacheDir
+                            )
+                        }
                         completed++
                         photo.copy(editedResult = result, errorMessage = null)
                     } catch (ce: CancellationException) {
@@ -657,7 +747,11 @@ class BatchFilterViewModel(
                         skipped++
                         photo.copy(
                             editedResult = null,
-                            errorMessage = t.message ?: "Could not process this image"
+                            errorMessage = t.message ?: if (photo.isVideo) {
+                                "Could not process this video"
+                            } else {
+                                "Could not process this image"
+                            }
                         )
                     }
 
@@ -700,8 +794,12 @@ class BatchFilterViewModel(
                     )
                     recordResult.onSuccess { historyId ->
                         lastRecordedHistoryId = historyId
-                        readyResults.firstOrNull()?.file?.let { firstFile ->
-                            exportManager.saveHistoryThumbnail(firstFile, historyId)
+                        readyResults.firstOrNull()?.let { firstResult ->
+                            exportManager.saveHistoryThumbnail(
+                                sourceFile = firstResult.file,
+                                historyId = historyId,
+                                isVideo = firstResult.isVideo
+                            )
                         }
                     }.onFailure { err ->
                         Log.w(TAG, "Failed to record batch history", err)
@@ -709,7 +807,7 @@ class BatchFilterViewModel(
                 }
 
                 val summaryDetail = buildString {
-                    append("$completed photo(s) ready")
+                    append("$completed item(s) ready")
                     if (skipped > 0) append("; $skipped could not be processed.") else append(".")
                 }
                 _uiState.update { state ->
@@ -724,10 +822,10 @@ class BatchFilterViewModel(
                     )
                 }
                 if (completed > 0) {
-                    showToast("$completed edited photo(s) ready for export.")
+                    showToast("$completed edited item(s) ready for export.")
                     _scrollToExportEvents.tryEmit(Unit)
                 } else {
-                    showToast("No photos could be processed.")
+                    showToast("No items could be processed.")
                 }
             } catch (_: CancellationException) {
                 if (completed > 0) {
@@ -746,8 +844,12 @@ class BatchFilterViewModel(
                         photoNames = readyNames
                     ).onSuccess { historyId ->
                         lastRecordedHistoryId = historyId
-                        readyResults.firstOrNull()?.file?.let { firstFile ->
-                            exportManager.saveHistoryThumbnail(firstFile, historyId)
+                        readyResults.firstOrNull()?.let { firstResult ->
+                            exportManager.saveHistoryThumbnail(
+                                sourceFile = firstResult.file,
+                                historyId = historyId,
+                                isVideo = firstResult.isVideo
+                            )
                         }
                     }
                 }
@@ -757,7 +859,7 @@ class BatchFilterViewModel(
                         progress = state.progress.copy(
                             visible = true,
                             title = "Processing cancelled",
-                            detail = "$completed photo(s) completed before cancellation.",
+                            detail = "$completed item(s) completed before cancellation.",
                             cancellable = false
                         )
                     )
@@ -833,7 +935,7 @@ class BatchFilterViewModel(
                 if (summary.failed > 0) {
                     showToast("${summary.saved} saved; ${summary.failed} could not be saved.")
                 } else {
-                    showToast("${summary.saved} photo(s) saved to your Gallery.")
+                    showToast("${summary.saved} item(s) saved to your Gallery.")
                 }
             } catch (_: CancellationException) {
                 _uiState.update { s ->
@@ -873,7 +975,7 @@ class BatchFilterViewModel(
                         title = "Creating your ZIP",
                         done = 0,
                         total = readyResults.size,
-                        detail = "Collecting the finished photos into one archive.",
+                        detail = "Collecting the finished photos & videos into one archive.",
                         cancellable = true
                     )
                 )
@@ -893,7 +995,7 @@ class BatchFilterViewModel(
                                 title = "Creating your ZIP",
                                 done = done,
                                 total = total,
-                                detail = "Added $done of $total photos.",
+                                detail = "Added $done of $total items.",
                                 cancellable = true
                             )
                         )

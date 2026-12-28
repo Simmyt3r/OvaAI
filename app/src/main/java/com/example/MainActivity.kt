@@ -91,6 +91,7 @@ import com.example.processing.BatchExportManager
 import com.example.processing.CertificateExporter
 import com.example.processing.PhotoFilterEngine
 import com.example.processing.TutorialProgressStore
+import com.example.processing.VideoFilterEngine
 import com.example.ui.AccountPlansScreen
 import com.example.ui.AdminDashboardScreen
 import com.example.ui.AuthScreen
@@ -441,6 +442,7 @@ private fun AuthenticatedStudioShell(
             initializer {
                 BatchFilterViewModel(
                     filterEngine = PhotoFilterEngine(appContext),
+                    videoEngine = VideoFilterEngine(appContext),
                     exportManager = BatchExportManager(appContext),
                     repository = repository,
                     billingManager = billingManager,
@@ -588,7 +590,7 @@ private fun AuthenticatedStudioShell(
                     putExtra(Intent.EXTRA_SUBJECT, "OvaAI export")
                     putExtra(
                         Intent.EXTRA_TEXT,
-                        "$readyCount edited photo(s) from OvaAI (silabs.com.ng)."
+                        "$readyCount edited item(s) from OvaAI (silabs.com.ng)."
                     )
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
@@ -639,7 +641,7 @@ private fun AuthenticatedStudioShell(
     val launchPhotoPicker: () -> Unit = {
         photoPickerLauncher.launch(
             PickVisualMediaRequest(
-                ActivityResultContracts.PickVisualMedia.ImageOnly
+                ActivityResultContracts.PickVisualMedia.ImageAndVideo
             )
         )
     }
@@ -717,6 +719,7 @@ private fun AuthenticatedStudioShell(
                                 onCustomPrefixChange = viewModel::updateCustomPrefix,
                                 onWatermarkToggle = viewModel::toggleWatermark,
                                 onWatermarkTextChange = viewModel::updateWatermarkText,
+                                onMuteVideoAudioChange = viewModel::toggleMuteVideoAudio,
                                 onApplyBatch = viewModel::applyBatch,
                                 onCancelWork = viewModel::cancelActiveWork,
                                 onSaveToGallery = viewModel::saveToGallery,

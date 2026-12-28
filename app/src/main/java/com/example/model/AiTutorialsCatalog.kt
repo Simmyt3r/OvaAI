@@ -38,6 +38,23 @@ data class ImageEditPrompt(
     val promptText: String
 )
 
+enum class VideoPromptCategory(val label: String) {
+    ALL("All (8)"),
+    BUSINESS("Shop & Ads"),
+    PHOTO_TO_VIDEO("Animate Photo"),
+    SOCIAL("Reels & Status"),
+    STORY("Fun & Story")
+}
+
+data class VideoEditPrompt(
+    val id: String,
+    val title: String,
+    val category: VideoPromptCategory,
+    val eli5Summary: String,
+    val recommendedTool: String,
+    val promptText: String
+)
+
 object AiTutorialsCatalog {
 
     val zeroTechBasics: List<PhoneBasicStep> = listOf(
@@ -359,4 +376,147 @@ object AiTutorialsCatalog {
             promptText = "Restyle the lighting and color grade to look like an authentic 1990s 35mm consumer film snapshot — slightly warm highlights, subtle green-tinted shadows, gentle organic film grain, soft lens halation, keeping subjects 100% unaltered."
         )
     )
+
+    val videoToolTutorials: List<AiToolTutorial> = listOf(
+        AiToolTutorial(
+            id = "veo",
+            toolName = "Google Veo (Flow / Gemini)",
+            nickname = "The Smooth Short-Clip Maker",
+            badge = "Best First Video AI",
+            whereToFind = "Open the Google Gemini app or visit labs.google/fx/tools/flow in Chrome/Safari",
+            costNote = "Included in select Google AI plans (free previews available on some accounts)",
+            eli5Analogy = "Think of it like giving a friendly movie cameraman a short note — you describe who is in the scene, what moves gently, and what kind of light you want, and it films a short smooth video clip for you.",
+            bestFor = "Realistic product clips, golden-hour outdoor shots, calm talking/lifestyle scenes, and bringing a still photo to life.",
+            steps = listOf(
+                "Open Google Gemini or Flow in your phone's browser and sign in with your Google account.",
+                "Choose the Video option (or tap the video camera icon if shown in your plan).",
+                "Type one short sentence describing the subject, one simple movement, and the lighting — or attach a clear photo you want animated.",
+                "Wait about a minute for your clip to finish, tap Save to download the MP4 to your phone, then bring it into OvaAI Studio to color-match it with your photos!"
+            ),
+            kidTip = "Ask for ONE gentle camera move (like \"slow camera zoom in\") instead of lots of fast action so your clip looks smooth and natural.",
+            starterPrompt = "Close-up sunlit video of steam gently rising from a ceramic mug of fresh coffee on a wooden café table, soft morning window light, slow smooth push-in camera move, realistic handheld film look, no text."
+        ),
+        AiToolTutorial(
+            id = "sora",
+            toolName = "OpenAI Sora",
+            nickname = "The Imagination Movie Maker",
+            badge = "Best for Story Scenes",
+            whereToFind = "Visit sora.com in Chrome or Safari and sign in with your ChatGPT account",
+            costNote = "Requires eligible ChatGPT Plus/Pro account (check current availability)",
+            eli5Analogy = "Sora is like a mini film studio inside your browser. You tell it the mood, weather, and story beat in plain words, and it builds a clean moving clip you can download straight to your Gallery.",
+            bestFor = "Creative brand intros, cozy weather backgrounds, dreamy slow-motion clips, and short visual stories.",
+            steps = listOf(
+                "Open Chrome or Safari, go to sora.com, and sign in with your ChatGPT account.",
+                "Tap the Create box at the bottom of the screen and choose portrait (vertical) for WhatsApp Status/Reels or landscape for YouTube.",
+                "Paste one of our ready-made video sentences below — keep it clear and calm for best results.",
+                "Tap Generate, preview your video clip, save the MP4, and finish its color look inside OvaAI Studio."
+            ),
+            kidTip = "Vertical clips (9:16) fill a phone screen nicely for Status, TikTok, and Instagram Reels — pick portrait shape before generating!",
+            starterPrompt = "Vertical 9:16 slow-motion shot of warm golden rain falling outside a cozy bakery window at dusk, glowing amber lights inside, calm cinematic atmosphere, natural motion, smooth lens focus."
+        ),
+        AiToolTutorial(
+            id = "runway",
+            toolName = "Runway",
+            nickname = "The Photo-to-Video Animator",
+            badge = "Best for Animating Photos",
+            whereToFind = "Visit runwayml.com in your browser or search \"Runway\" on Play Store / App Store",
+            costNote = "Free starter credits to test short clips",
+            eli5Analogy = "Imagine taking a printed photograph and gently pressing Play. Runway lets clouds drift, smiles brighten, dresses sway slightly in the breeze, and water sparkle without changing the picture's style.",
+            bestFor = "Animating product photos, turning event flyers into moving clips, and gentle breeze/water motion.",
+            steps = listOf(
+                "Sign up free on runwayml.com or open the Runway app on your phone.",
+                "Tap Image to Video and upload one sharp, well-lit picture from your Gallery.",
+                "Write a short sentence describing only what should move (for example: \"gentle breeze moves hair and leaves, camera slowly glides forward\").",
+                "Export the MP4 to your phone, then add it beside your matching photos in OvaAI Studio so they share the exact same color finish!"
+            ),
+            kidTip = "Because Runway already sees your photo, you don't need to re-describe everything in the photo — just describe the movement!",
+            starterPrompt = "Subtle gentle breeze moves the fabric and green leaves in the background while sunlight softly shimmers. Very slow smooth camera push-in, keeping the subject natural and steady."
+        ),
+        AiToolTutorial(
+            id = "capcut",
+            toolName = "CapCut AI",
+            nickname = "The Easy Phone Clip Editor",
+            badge = "Easiest Everyday App",
+            whereToFind = "Free app on Play Store / App Store (search \"CapCut\")",
+            costNote = "Free core editing tools included",
+            eli5Analogy = "CapCut is like simple scissors and glue for phone videos. Use it to trim pauses, add clear captions, or join two short clips together, then bring the clip into OvaAI to match your photos and mute noisy background sound.",
+            bestFor = "Joining short clips, adding automatic subtitles, and quick social video touch-ups on your phone.",
+            steps = listOf(
+                "Open CapCut and tap New project, then pick your video clips from your phone Gallery.",
+                "Trim the messy start or end by dragging the white handles left or right.",
+                "Tap Text → Auto captions if you want words on screen so people can watch with sound turned off.",
+                "Export as MP4, then batch-filter and optionally mute background noise right inside OvaAI Studio!"
+            ),
+            kidTip = "When exporting from CapCut, choose 1080p so your clip looks sharp on WhatsApp without making the file too huge.",
+            starterPrompt = "Checklist before posting: 1) Trim awkward 1-second pause at the start. 2) Keep the clip under 20 seconds for Status/Reels. 3) Run it through OvaAI Studio with your matching photo filter (and mute wind noise if needed)."
+        )
+    )
+
+    val videoPrompts: List<VideoEditPrompt> = listOf(
+        VideoEditPrompt(
+            id = "v1",
+            title = "Glowing Product Turntable Clip",
+            category = VideoPromptCategory.BUSINESS,
+            eli5Summary = "Makes a shop product look like it was filmed in a bright luxury studio slowly rotating on a stand.",
+            recommendedTool = "Google Veo or Runway",
+            promptText = "Smooth slow circular camera orbit around the product resting on a clean matte stone pedestal, warm soft window light glinting off the surface, shallow depth of field, luxury commercial product video, 4 seconds, no text."
+        ),
+        VideoEditPrompt(
+            id = "v2",
+            title = "Fresh Food Steam & Golden Light",
+            category = VideoPromptCategory.BUSINESS,
+            eli5Summary = "Brings restaurant or catering photos to life with gentle steam and appetizing warm sunlight.",
+            recommendedTool = "Google Veo or Sora",
+            promptText = "Close-up appetizing shot of warm steam rising gently from a freshly plated meal on a rustic wooden table, soft golden afternoon sunlight pouring from the side, very slow smooth push-in camera move, natural realistic texture."
+        ),
+        VideoEditPrompt(
+            id = "v3",
+            title = "Gentle Breeze Photo Animation",
+            category = VideoPromptCategory.PHOTO_TO_VIDEO,
+            eli5Summary = "Turns a still outdoor portrait into a calm living photo where hair, clothes, and leaves move softly.",
+            recommendedTool = "Runway or Google Veo",
+            promptText = "Keep the person's face and pose natural and steady. Add a gentle warm breeze subtly moving the leaves and fabric edges, soft golden sunlight flickering naturally, very slow subtle camera drift forward."
+        ),
+        VideoEditPrompt(
+            id = "v4",
+            title = "Sparkling Water & Drifting Clouds",
+            category = VideoPromptCategory.PHOTO_TO_VIDEO,
+            eli5Summary = "Animates beach, lake, or outdoor travel pictures with peaceful waves and slow moving sky clouds.",
+            recommendedTool = "Runway or Sora",
+            promptText = "Peaceful gentle ripples shimmer across the water while soft white clouds drift slowly across the sky. Keep the shoreline and foreground completely stable, calm natural daylight motion, steady tripod view."
+        ),
+        VideoEditPrompt(
+            id = "v5",
+            title = "Cozy Café Background Loop",
+            category = VideoPromptCategory.SOCIAL,
+            eli5Summary = "Creates a relaxing vertical video backdrop ideal for WhatsApp Status quotes or announcements.",
+            recommendedTool = "OpenAI Sora or Google Veo",
+            promptText = "Vertical 9:16 calm morning view beside a sunlit café window with potted plants gently swaying, soft warm bokeh lights glowing in the background, plenty of clean space in the center for text overlay, smooth natural loop."
+        ),
+        VideoEditPrompt(
+            id = "v6",
+            title = "Clean Tech / Studio Desk Reveal",
+            category = VideoPromptCategory.SOCIAL,
+            eli5Summary = "A neat, bright desk pan shot perfect for introducing a new tip, service, or business update.",
+            recommendedTool = "Google Veo or Sora",
+            promptText = "Slow smooth horizontal camera glide across a tidy minimalist wooden desk with a closed notebook, ceramic cup, and warm sunlight casting soft window shadows, crisp clean tones, modern editorial video look."
+        ),
+        VideoEditPrompt(
+            id = "v7",
+            title = "Warm Evening Streetlights Glow",
+            category = VideoPromptCategory.STORY,
+            eli5Summary = "Gives a cozy movie-style twilight scene with soft glowing lights and gentle passing breeze.",
+            recommendedTool = "OpenAI Sora or Runway",
+            promptText = "Cinematic twilight street scene with warm amber streetlights reflecting softly on damp pavement after light rain, gentle calm atmosphere, slow steady forward dolly movement, natural rich shadows."
+        ),
+        VideoEditPrompt(
+            id = "v8",
+            title = "Paper & Gold Ribbon Celebration",
+            category = VideoPromptCategory.STORY,
+            eli5Summary = "Festive slow-motion confetti drift perfect for birthdays, launches, and thank-you posts.",
+            recommendedTool = "OpenAI Sora or Google Veo",
+            promptText = "Vertical 9:16 slow-motion shot of delicate gold and cream paper confetti gently floating down against a soft warm navy backdrop, subtle glowing rim light, joyful elegant celebration intro clip."
+        )
+    )
 }
+

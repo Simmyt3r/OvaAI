@@ -70,6 +70,7 @@ dependencies {
     implementation(libs.androidx.compose.material3.window.size)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.coil.compose)
+    implementation(libs.coil.video)
     implementation(libs.androidx.exifinterface)
 
     implementation(platform(libs.firebase.bom))
@@ -84,4 +85,9 @@ dependencies {
     // implementation(libs.retrofit.converter.gson)
     implementation(libs.okhttp)
     implementation(libs.play.billing.ktx)
+    implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.effect)
+    implementation(libs.androidx.media3.transformer)
+    implementation(libs.androidx.media3.ui)
 }

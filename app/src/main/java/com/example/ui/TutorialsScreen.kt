@@ -61,11 +61,13 @@ import androidx.compose.material.icons.rounded.Landscape
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -108,6 +110,8 @@ import com.example.model.AiToolTutorial
 import com.example.model.AiTutorialsCatalog
 import com.example.model.ImageEditPrompt
 import com.example.model.PromptCategory
+import com.example.model.VideoEditPrompt
+import com.example.model.VideoPromptCategory
 import com.example.processing.CertificateData
 import com.example.ui.theme.StudioColors
 import kotlinx.coroutines.delay
@@ -117,8 +121,9 @@ private enum class TutorialsTabMode(
     val label: String,
     val icon: ImageVector
 ) {
-    TOOLS("5 Easy AI Tools", Icons.Rounded.School),
-    PROMPTS("24 Ready Sentences", Icons.Rounded.AutoAwesome)
+    TOOLS("Photo AI", Icons.Rounded.School),
+    PROMPTS("Prompts", Icons.Rounded.AutoAwesome),
+    VIDEO("Video AI", Icons.Rounded.Videocam)
 }
 
 private data class ToolVisualStyle(
@@ -133,6 +138,10 @@ private fun toolVisualStyle(toolId: String): ToolVisualStyle = when (toolId) {
     "chatgpt" -> ToolVisualStyle(StudioColors.ToolChatGpt, Icons.Rounded.ChatBubbleOutline, "ChatGPT")
     "midjourney" -> ToolVisualStyle(StudioColors.ToolMidjourney, Icons.Rounded.Palette, "Midjourney")
     "firefly" -> ToolVisualStyle(StudioColors.ToolFirefly, Icons.Rounded.AutoFixHigh, "Firefly")
+    "veo" -> ToolVisualStyle(StudioColors.ToolGemini, Icons.Rounded.Videocam, "Veo")
+    "sora" -> ToolVisualStyle(StudioColors.ToolChatGpt, Icons.Rounded.AutoAwesome, "Sora")
+    "runway" -> ToolVisualStyle(StudioColors.ToolMidjourney, Icons.Rounded.PlayArrow, "Runway")
+    "capcut" -> ToolVisualStyle(StudioColors.ToolFirefly, Icons.Rounded.Brush, "CapCut")
     else -> ToolVisualStyle(StudioColors.ToolIdeogram, Icons.Rounded.TextFields, "Ideogram")
 }
 
@@ -182,6 +191,9 @@ fun TutorialsScreen(
     var savedPromptIds by rememberSaveable { mutableStateOf(listOf<String>()) }
     var expandedToolId by rememberSaveable { mutableStateOf(AiTutorialsCatalog.toolTutorials.first().id) }
     var expandedPromptId by rememberSaveable { mutableStateOf(AiTutorialsCatalog.editingPrompts.first().id) }
+    var selectedVideoCategory by rememberSaveable { mutableStateOf(VideoPromptCategory.ALL) }
+    var expandedVideoToolId by rememberSaveable { mutableStateOf(AiTutorialsCatalog.videoToolTutorials.first().id) }
+    var expandedVideoPromptId by rememberSaveable { mutableStateOf(AiTutorialsCatalog.videoPrompts.first().id) }
     var recentCopiedKey by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(requestedToolId) {
@@ -338,7 +350,7 @@ fun TutorialsScreen(
                         }
                     )
                 }
-            } else {
+            } else if (mode == TutorialsTabMode.PROMPTS) {
                 item(key = "prompts_filter_controls") {
                     PromptFilterHeader(
                         searchQuery = searchQuery,
@@ -398,6 +410,74 @@ fun TutorialsScreen(
                             }
                         )
                     }
+                }
+            } else {
+                item(key = "video_ai_intro") {
+                    VideoAiIntroCard()
+                }
+
+                itemsIndexed(
+                    items = AiTutorialsCatalog.videoToolTutorials,
+                    key = { _, tool -> "video_tool_${tool.id}" }
+                ) { index, tool ->
+                    val copyKey = "video_tool_${tool.id}"
+                    AiToolTutorialCard(
+                        tool = tool,
+                        stepNumber = index + 1,
+                        expanded = expandedVideoToolId == tool.id,
+                        isCompleted = false,
+                        hasNextTool = index + 1 < AiTutorialsCatalog.videoToolTutorials.size,
+                        isRecentlyCopied = recentCopiedKey == copyKey,
+                        onToggleExpand = {
+                            expandedVideoToolId = if (expandedVideoToolId == tool.id) "" else tool.id
+                        },
+                        onToggleComplete = {
+                            val nextTool = AiTutorialsCatalog.videoToolTutorials.getOrNull(index + 1)
+                            expandedVideoToolId = nextTool?.id ?: ""
+                        },
+                        onCopyStarterPrompt = {
+                            clipboardManager.setText(AnnotatedString(tool.starterPrompt))
+                            recentCopiedKey = copyKey
+                            onCopyPromptSuccess("Copied! Open ${tool.toolName}, hold in the typing box, and tap Paste.")
+                        },
+                        onShareStarterPrompt = {
+                            onSharePrompt("${tool.toolName} Video Starter Prompt", tool.starterPrompt)
+                        }
+                    )
+                }
+
+                item(key = "video_prompts_header") {
+                    VideoPromptCategoryBar(
+                        selectedCategory = selectedVideoCategory,
+                        onSelectCategory = { selectedVideoCategory = it }
+                    )
+                }
+
+                val filteredVideoPrompts = AiTutorialsCatalog.videoPrompts.filter { prompt ->
+                    selectedVideoCategory == VideoPromptCategory.ALL || prompt.category == selectedVideoCategory
+                }
+                items(
+                    items = filteredVideoPrompts,
+                    key = { "video_prompt_${it.id}" }
+                ) { prompt ->
+                    val copyKey = "video_prompt_${prompt.id}"
+                    val isExpanded = expandedVideoPromptId == prompt.id
+                    VideoPromptCard(
+                        prompt = prompt,
+                        isExpanded = isExpanded,
+                        isRecentlyCopied = recentCopiedKey == copyKey,
+                        onToggleExpand = {
+                            expandedVideoPromptId = if (isExpanded) "" else prompt.id
+                        },
+                        onCopy = {
+                            clipboardManager.setText(AnnotatedString(prompt.promptText))
+                            recentCopiedKey = copyKey
+                            onCopyPromptSuccess("Copied! Paste this into your AI video app.")
+                        },
+                        onShare = {
+                            onSharePrompt("OvaAI Video Prompt · ${prompt.title}", prompt.promptText)
+                        }
+                    )
                 }
             }
 
@@ -716,10 +796,10 @@ private fun TutorialsModeSwitcher(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tab_bg"
                 )
-                val tag = if (tabMode == TutorialsTabMode.TOOLS) {
-                    "tutorials_mode_tools"
-                } else {
-                    "tutorials_mode_prompts"
+                val tag = when (tabMode) {
+                    TutorialsTabMode.TOOLS -> "tutorials_mode_tools"
+                    TutorialsTabMode.PROMPTS -> "tutorials_mode_prompts"
+                    TutorialsTabMode.VIDEO -> "tutorials_mode_video"
                 }
                 Row(
                     modifier = Modifier

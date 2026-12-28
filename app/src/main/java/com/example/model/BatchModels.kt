@@ -46,21 +46,45 @@ enum class FilenameTemplate(
     }
 }
 
+enum class MediaType {
+    PHOTO,
+    VIDEO
+}
+
 data class EditedPhotoResult(
     val file: File,
     val fileName: String,
     val mimeType: String,
-    val cacheBust: Long
-)
+    val cacheBust: Long,
+    val mediaType: MediaType = MediaType.PHOTO
+) {
+    val isVideo: Boolean get() = mediaType == MediaType.VIDEO
+}
 
 data class BatchPhoto(
     val id: String,
     val sourceUri: Uri,
     val displayName: String,
     val mimeType: String,
+    val mediaType: MediaType = MediaType.PHOTO,
+    val durationMs: Long? = null,
     val editedResult: EditedPhotoResult? = null,
     val errorMessage: String? = null
-)
+) {
+    val isVideo: Boolean get() = mediaType == MediaType.VIDEO
+}
+
+fun formatMediaDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%d:%02d".format(minutes, seconds)
+    }
+}
 
 data class ProgressState(
     val visible: Boolean = false,
@@ -78,6 +102,7 @@ data class BatchUiState(
     val strength: Float = 0.72f,
     val adjustments: FilterAdjustments = FilterAdjustments(),
     val fullResolution: Boolean = false,
+    val muteVideoAudio: Boolean = false,
     val filenameTemplate: FilenameTemplate = FilenameTemplate.NUMBERED,
     val customPrefix: String = "OvaAI",
     val watermarkEnabled: Boolean = false,
@@ -87,6 +112,9 @@ data class BatchUiState(
     val toastMessage: String? = null
 ) {
     val totalCount: Int get() = photos.size
+    val photoCount: Int get() = photos.count { !it.isVideo }
+    val videoCount: Int get() = photos.count { it.isVideo }
+    val hasVideos: Boolean get() = videoCount > 0
     val readyCount: Int get() = photos.count { it.editedResult != null }
     val allReady: Boolean get() = totalCount > 0 && readyCount == totalCount
     val activePreviewPhoto: BatchPhoto?
